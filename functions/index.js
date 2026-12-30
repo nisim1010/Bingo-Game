@@ -375,6 +375,112 @@ exports.onPlayerCountChanged = onDocumentWritten("activeGames/{gameId}/players/{
     }
 });
 
+const OFFLINE_THRESHOLD_MS = 60000;
+const DEFAULT_VOTING_DURATION_MS = 75000;
+
+async function applyClaimResolution(transaction, gameId, gameRef, gDoc, pRef, pDoc, claimRef, claimData, newVotes, newStatus, approvals, denials) {
+    if (claimData.isRare) {
+        const rarePhrases = [...gDoc.data().rarePhrases];
+        const rareSquare = rarePhrases[claimData.squareIndex];
+
+        if (newStatus === 'approved') {
+            const netApprovals = approvals - denials;
+
+            if (rareSquare.state === 'claimed' && rareSquare.claimedBy && rareSquare.claimedBy !== claimData.playerId) {
+                const prevOwnerRef = db.collection(`activeGames/${gameId}/players`).doc(rareSquare.claimedBy);
+                const prevOwnerDoc = await transaction.get(prevOwnerRef);
+                if (prevOwnerDoc.exists) {
+                    transaction.update(prevOwnerRef, { score: Math.max(0, (prevOwnerDoc.data().score || 0) - 300) });
+                }
+            }
+
+            rareSquare.state = 'claimed';
+            rareSquare.claimedBy = claimData.playerId;
+            rareSquare.claimedByName = claimData.playerName;
+            rareSquare.netApprovals = netApprovals;
+            if (pDoc.exists) {
+                transaction.update(pRef, { score: (pDoc.data().score || 0) + 300 });
+            }
+            transaction.update(gameRef, { rarePhrases });
+        } else if (newStatus === 'denied') {
+            const pState = { ...(rareSquare.playerStates || {}) };
+            pState[claimData.playerId] = (pState[claimData.playerId] || 0) + 1;
+            rareSquare.playerStates = pState;
+
+            if (rareSquare.state === 'pending_claim') {
+                rareSquare.state = 'draft';
+            }
+            transaction.update(gameRef, { rarePhrases });
+        } else if (newStatus === 'expired') {
+            // Timeout draw / no votes: reset pending state without penalty
+            if (rareSquare.state === 'pending_claim') {
+                rareSquare.state = 'draft';
+                transaction.update(gameRef, { rarePhrases });
+            }
+        }
+    } else if (newStatus !== 'pending' && pDoc.exists) {
+        const cBoard = [...pDoc.data().customBoard];
+        const sq = { ...cBoard[claimData.squareIndex] };
+
+        if (newStatus === 'expired') {
+            // Timeout draw / no votes: restore square without adding an appeal strike
+            sq.state = (sq.appealCount || 0) > 0 ? 'denied' : 'draft';
+            cBoard[claimData.squareIndex] = sq;
+            transaction.update(pRef, { customBoard: cBoard });
+        } else {
+            sq.state = newStatus === 'approved' ? 'claimed' : 'denied';
+            if (newStatus === 'denied') {
+                sq.appealCount = (sq.appealCount || 0) + 1;
+                if (sq.appealCount >= 3) {
+                    sq.state = 'locked_failed';
+                }
+            }
+            cBoard[claimData.squareIndex] = sq;
+
+            let updateData = { customBoard: cBoard };
+
+            if (newStatus === 'approved') {
+                let markedCells = [...pDoc.data().markedCells];
+                const row = sq.row;
+                const col = sq.col;
+                const rowArr = markedCells[row].split('');
+                rowArr[col] = 'T';
+                markedCells[row] = rowArr.join('');
+
+                let oldScore = 0;
+                let newScore = 0;
+                const mCellsOld = pDoc.data().markedCells;
+                for (let r = 0; r < 5; r++) {
+                    for (let c = 0; c < 5; c++) {
+                        if (mCellsOld[r][c] === 'T') {
+                            oldScore += 100;
+                            if (c < 4 && mCellsOld[r][c + 1] === 'T') oldScore += 50;
+                            if (r < 4 && mCellsOld[r + 1][c] === 'T') oldScore += 50;
+                        }
+                        if (markedCells[r][c] === 'T') {
+                            newScore += 100;
+                            if (c < 4 && markedCells[r][c + 1] === 'T') newScore += 50;
+                            if (r < 4 && markedCells[r + 1][c] === 'T') newScore += 50;
+                        }
+                    }
+                }
+
+                const scoreDelta = newScore - oldScore;
+                updateData.markedCells = markedCells;
+                updateData.score = (pDoc.data().score || 0) + scoreDelta;
+            }
+
+            transaction.update(pRef, updateData);
+        }
+    }
+
+    const claimUpdate = { votes: newVotes, status: newStatus };
+    if (newStatus !== 'pending') {
+        claimUpdate.resolvedAt = FieldValue.serverTimestamp();
+    }
+    transaction.update(claimRef, claimUpdate);
+}
+
 async function evaluateClaimStatus(transaction, gameId, claimRef, claimData, voterId = null, isApprove = null) {
     const pRef = db.collection(`activeGames/${gameId}/players`).doc(claimData.playerId);
     const pDoc = await transaction.get(pRef);
@@ -383,7 +489,6 @@ async function evaluateClaimStatus(transaction, gameId, claimRef, claimData, vot
     if (!gDoc.exists) return;
 
     const playersSnapshot = await transaction.get(db.collection(`activeGames/${gameId}/players`));
-    const lobbySize = Math.max(1, playersSnapshot.size);
 
     const newVotes = { ...(claimData.votes || {}) };
     if (voterId !== null) {
@@ -401,117 +506,36 @@ async function evaluateClaimStatus(transaction, gameId, claimRef, claimData, vot
         else denials++;
     }
 
-    let jurySize = Math.max(1, lobbySize - 1);
-    
     const isStealAttempt = claimData.isRare && gDoc.data().rarePhrases?.[claimData.squareIndex]?.state === 'claimed';
-    if (isStealAttempt) {
-        jurySize = Math.max(1, lobbySize - 2); 
-    }
-    
-    const totalVoters = jurySize;
-    const remainingVotes = totalVoters - (approvals + denials);
-    const targetApprovals = Math.floor(totalVoters / 2) + 1;
-    
-    let newStatus = 'pending';
+    const defendingOwnerId = isStealAttempt ? gDoc.data().rarePhrases[claimData.squareIndex].claimedBy : null;
 
+    // Exclude offline/disconnected players (no heartbeat in last 60s) unless they already voted
+    const nowMs = Date.now();
+    let activeEligibleVoters = 0;
+    playersSnapshot.docs.forEach(docSnap => {
+        const pid = docSnap.id;
+        if (pid === claimData.playerId || pid === defendingOwnerId) return;
+        const pData = docSnap.data();
+        const alreadyVoted = newVotes[pid] !== undefined;
+        const lastSeenMs = pData.lastSeen && pData.lastSeen.toMillis ? pData.lastSeen.toMillis() : null;
+        const isOnline = !lastSeenMs || (nowMs - lastSeenMs) <= OFFLINE_THRESHOLD_MS;
+        if (alreadyVoted || isOnline) {
+            activeEligibleVoters++;
+        }
+    });
+
+    const totalVoters = Math.max(1, activeEligibleVoters);
+    const remainingVotes = Math.max(0, totalVoters - (approvals + denials));
+    const targetApprovals = Math.floor(totalVoters / 2) + 1;
+
+    let newStatus = 'pending';
     if (approvals >= targetApprovals) {
         newStatus = 'approved';
     } else if (approvals + remainingVotes < targetApprovals) {
         newStatus = 'denied';
     }
 
-    if (claimData.isRare) {
-        const rarePhrases = [...gDoc.data().rarePhrases];
-        const rareSquare = rarePhrases[claimData.squareIndex];
-        
-        if (newStatus === 'approved') {
-            const netApprovals = approvals - denials;
-            
-            if (rareSquare.state === 'claimed') {
-                const prevOwnerRef = db.collection(`activeGames/${gameId}/players`).doc(rareSquare.claimedBy);
-                const prevOwnerDoc = await transaction.get(prevOwnerRef);
-                if (prevOwnerDoc.exists) {
-                    transaction.update(prevOwnerRef, { score: (prevOwnerDoc.data().score || 0) - 300 });
-                }
-            }
-            
-            rareSquare.state = 'claimed';
-            rareSquare.claimedBy = claimData.playerId;
-            rareSquare.claimedByName = claimData.playerName;
-            rareSquare.netApprovals = netApprovals;
-            if (pDoc.exists) {
-                transaction.update(pRef, { score: (pDoc.data().score || 0) + 300 });
-            }
-        } else if (newStatus === 'denied') {
-            const pState = rareSquare.playerStates || {};
-            pState[claimData.playerId] = (pState[claimData.playerId] || 0) + 1;
-            rareSquare.playerStates = pState;
-            
-            if (rareSquare.state === 'pending_claim') {
-                rareSquare.state = 'draft';
-            }
-        }
-        
-        transaction.update(gameRef, { rarePhrases });
-    } else {
-        if (newStatus !== 'pending') {
-            if (pDoc.exists) {
-                const cBoard = [...pDoc.data().customBoard];
-                cBoard[claimData.squareIndex].state = newStatus === 'approved' ? 'claimed' : 'denied';
-                
-                if (newStatus === 'denied') {
-                    cBoard[claimData.squareIndex].appealCount = (cBoard[claimData.squareIndex].appealCount || 0) + 1;
-                    if (cBoard[claimData.squareIndex].appealCount >= 3) {
-                        cBoard[claimData.squareIndex].state = 'locked_failed';
-                    }
-                }
-                
-                let updateData = { customBoard: cBoard };
-                
-                if (newStatus === 'approved') {
-                    let markedCells = [...pDoc.data().markedCells];
-                    const row = cBoard[claimData.squareIndex].row;
-                    const col = cBoard[claimData.squareIndex].col;
-                    const rowArr = markedCells[row].split('');
-                    rowArr[col] = 'T';
-                    markedCells[row] = rowArr.join('');
-                    
-                    let oldScore = 0;
-                    let newScore = 0;
-                    
-                    let mCellsOld = pDoc.data().markedCells;
-                    for (let r = 0; r < 5; r++) {
-                        for (let c = 0; c < 5; c++) {
-                            if (mCellsOld[r][c] === 'T') {
-                                oldScore += 100;
-                                if (c < 4 && mCellsOld[r][c + 1] === 'T') oldScore += 50;
-                                if (r < 4 && mCellsOld[r + 1][c] === 'T') oldScore += 50;
-                            }
-                        }
-                    }
-                    
-                    for (let r = 0; r < 5; r++) {
-                        for (let c = 0; c < 5; c++) {
-                            if (markedCells[r][c] === 'T') {
-                                newScore += 100;
-                                if (c < 4 && markedCells[r][c + 1] === 'T') newScore += 50;
-                                if (r < 4 && markedCells[r + 1][c] === 'T') newScore += 50;
-                            }
-                        }
-                    }
-                    
-                    const scoreDelta = newScore - oldScore;
-                    
-                    updateData.markedCells = markedCells;
-                    updateData.score = (pDoc.data().score || 0) + scoreDelta;
-                }
-                
-                transaction.update(pRef, updateData);
-            }
-        }
-    }
-
-    transaction.update(claimRef, { votes: newVotes, status: newStatus });
+    await applyClaimResolution(transaction, gameId, gameRef, gDoc, pRef, pDoc, claimRef, claimData, newVotes, newStatus, approvals, denials);
 }
 
 exports.voteOnClaim = onCall(async (request) => {
@@ -535,4 +559,56 @@ exports.voteOnClaim = onCall(async (request) => {
         await evaluateClaimStatus(transaction, gameId, claimRef, claimData, voterId, isApprove);
     });
     return { success: true };
+});
+
+exports.resolveExpiredClaim = onCall(async (request) => {
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Must be logged in.');
+    const { gameId, claimId } = request.data;
+    if (!gameId || !claimId) {
+        throw new HttpsError('invalid-argument', 'gameId and claimId are required.');
+    }
+
+    const claimRef = db.collection(`activeGames/${gameId}/claims`).doc(claimId);
+    const result = await db.runTransaction(async (transaction) => {
+        const claimDoc = await transaction.get(claimRef);
+        if (!claimDoc.exists) return { resolved: false, reason: 'not-found' };
+        const claimData = claimDoc.data();
+        if (claimData.status !== 'pending') return { resolved: false, reason: 'already-resolved', status: claimData.status };
+
+        const durationMs = claimData.votingDurationMs || DEFAULT_VOTING_DURATION_MS;
+        const createdMs = claimData.createdAt && claimData.createdAt.toMillis
+            ? claimData.createdAt.toMillis()
+            : (claimData.clientCreatedAt || 0);
+        const nowMs = Date.now();
+        // Allow 1.5s grace margin for small client/server clock skew
+        if (createdMs > 0 && nowMs + 1500 < createdMs + durationMs) {
+            return { resolved: false, reason: 'not-expired', remainingMs: (createdMs + durationMs) - nowMs };
+        }
+
+        const pRef = db.collection(`activeGames/${gameId}/players`).doc(claimData.playerId);
+        const pDoc = await transaction.get(pRef);
+        const gameRef = db.collection('activeGames').doc(gameId);
+        const gDoc = await transaction.get(gameRef);
+        if (!gDoc.exists) return { resolved: false, reason: 'game-not-found' };
+
+        const votes = claimData.votes || {};
+        let approvals = 0;
+        let denials = 0;
+        for (const pid in votes) {
+            if (votes[pid]) approvals++;
+            else denials++;
+        }
+
+        let newStatus = 'expired';
+        if (approvals > denials) {
+            newStatus = 'approved';
+        } else if (denials > approvals) {
+            newStatus = 'denied';
+        }
+
+        await applyClaimResolution(transaction, gameId, gameRef, gDoc, pRef, pDoc, claimRef, claimData, votes, newStatus, approvals, denials);
+        return { resolved: true, status: newStatus };
+    });
+
+    return result;
 });

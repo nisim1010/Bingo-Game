@@ -1,7 +1,7 @@
 import { collection, query, limit, getDocs, doc, updateDoc, arrayUnion, arrayRemove, onSnapshot, getDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 import { httpsCallable } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js";
 import { db, functions } from './firebase.js';
-import { ui, showMessage, updateFriendRequestCount, renderFriendRequestsModal, renderFriendsList, updateGameInviteCount, renderGameInvitesModal, renderGameInvitesList, renderInGameInviteModal } from './ui.js';
+import { ui, showMessage, updateFriendRequestCount, renderFriendRequestsModal, renderFriendsList, updateGameInviteCount, renderGameInvitesModal, renderGameInvitesList, renderInGameInviteModal, updateTabNotification } from './ui.js';
 import { state, registerListener } from './stateManager.js';
 import * as game from './game.js';
 
@@ -149,10 +149,25 @@ export function listenForFriendsAndRequests(uid) {
 
             // Handle Game Invites
             gameInvites = userData.gameInvites || [];
+            state.pendingInviteCount = gameInvites.length;
             updateGameInviteCount(gameInvites.length);
             renderGameInvitesList(gameInvites);
+            updateTabNotification({ pendingVotes: getPendingVotesCount(), pendingInvites: gameInvites.length });
         }
     }));
+}
+
+function getPendingVotesCount() {
+    if (!state.activeClaims || !state.playerId) return 0;
+    return state.activeClaims.filter(claim => {
+        if (claim.playerId === state.playerId) return false;
+        if (claim.votes && claim.votes[state.playerId] !== undefined) return false;
+        if (claim.isRare && state.currentGameData?.rarePhrases?.[claim.squareIndex]?.state === 'claimed' &&
+            state.currentGameData.rarePhrases[claim.squareIndex].claimedBy === state.playerId) {
+            return false;
+        }
+        return true;
+    }).length;
 }
 
 export async function openInGameInviteModal() {

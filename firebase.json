@@ -6,6 +6,8 @@
       "**/.*",
       "**/node_modules/**",
       "functions/**",
+      "versions/**",
+      "*.zip",
       "server.ps1",
       "*.log"
     ]

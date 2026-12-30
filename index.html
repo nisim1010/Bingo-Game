@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Phrase Bingo</title>
+    <link id="dynamic-favicon" rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='Arial,sans-serif' font-size='40' font-weight='bold'%3EB%3C/text%3E%3C/svg%3E">
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="style.css">
 </head>
@@ -40,7 +41,7 @@
                             </button>
                             <button id="logout-btn" class="whitespace-nowrap bg-red-600 text-white text-xs font-bold py-1 px-2.5 rounded hover:bg-red-700 transition">Logout</button>
                         </div>
-                        <div id="login-register-buttons" class="flex items-center gap-2">
+                        <div id="login-register-buttons" class="hidden flex items-center gap-2">
                             <button id="login-btn-nav" class="whitespace-nowrap bg-blue-600 text-white text-xs font-bold py-1 px-3 rounded hover:bg-blue-700 transition">Login</button>
                             <button id="register-btn-nav" class="whitespace-nowrap bg-green-600 text-white text-xs font-bold py-1 px-3 rounded hover:bg-green-700 transition">Register</button>
                         </div>
@@ -318,25 +319,36 @@
         <div id="loading-spinner" class="hidden fixed top-0 left-0 w-full h-full bg-gray-900 bg-opacity-80 flex items-center justify-center z-50">
             <div class="animate-spin rounded-full h-16 w-16 border-t-4 border-b-4 border-blue-500"></div>
         </div>
-        <!-- Evidence Modal for Social Mode -->
+        <!-- Evidence Modal for Social / Phrase Voting Mode -->
         <div id="evidence-modal" class="hidden modal-backdrop fixed inset-0 bg-black bg-opacity-80 flex justify-center items-center p-4 z-50">
-            <div class="modal-content bg-gray-800 p-6 rounded-lg w-full max-w-lg shadow-xl relative border border-gray-600">
+            <div class="modal-content bg-gray-800 p-6 rounded-lg w-full max-w-lg shadow-xl relative border border-gray-600 max-h-[90vh] overflow-y-auto">
                 <button class="absolute top-4 right-4 text-gray-400 hover:text-white" data-action="close">
                     <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
                 </button>
-                <h3 class="text-2xl font-bold mb-4 text-purple-400">Submit Evidence</h3>
-                <p id="evidence-square-text" class="text-gray-300 italic mb-4 p-2 bg-gray-900 rounded"></p>
-                <p class="text-sm text-gray-400 mb-2">Provide a link (e.g. news article, tweet), an explanation, or upload an image.</p>
-                <textarea id="evidence-input" class="w-full p-3 border border-gray-600 rounded-md bg-gray-700 text-sm h-32 mb-4" placeholder="URL or explanation..."></textarea>
-                <div class="mb-4">
-                    <label class="block text-sm font-medium text-gray-300 mb-1">Optional: Upload Image Proof</label>
-                    <input type="file" id="evidence-image-input" accept="image/*" multiple class="w-full text-sm text-gray-400 file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-sm file:font-semibold file:bg-purple-600 file:text-white hover:file:bg-purple-700">
+                <h3 class="text-2xl font-bold mb-3 text-purple-400">Submit Evidence</h3>
+                <p id="evidence-square-text" class="text-gray-300 italic mb-3 p-2 bg-gray-900 rounded"></p>
+                <p class="text-sm text-gray-400 mb-2">Provide a link, an explanation, or attach an image.</p>
+                <textarea id="evidence-input" class="w-full p-3 border border-gray-600 rounded-md bg-gray-700 text-sm h-28 mb-3" placeholder="URL or explanation... (Press Ctrl+V anywhere here to paste a screenshot!)"></textarea>
+                <div id="evidence-dropzone" class="mb-4 p-3 border-2 border-dashed border-gray-600 rounded-lg bg-gray-900/50 transition">
+                    <label class="block text-sm font-medium text-gray-300 mb-1">Optional: Paste (Ctrl+V), Drag &amp; Drop, or Upload Image Proof</label>
+                    <p class="text-xs text-gray-400 mb-2">Screenshots &amp; large photos are automatically compressed before upload.</p>
+                    <input type="file" id="evidence-image-input" accept="image/*" multiple class="w-full text-sm text-gray-400 file:mr-4 file:py-1.5 file:px-4 file:rounded-md file:border-0 file:text-sm file:font-semibold file:bg-purple-600 file:text-white hover:file:bg-purple-700">
+                    <p id="evidence-upload-status" class="text-xs text-blue-300 mt-2 empty:hidden"></p>
                     <div id="evidence-image-preview-container" class="mt-3 grid grid-cols-3 gap-2 empty:hidden"></div>
                 </div>
                 <button id="submit-evidence-btn" class="w-full bg-green-600 text-white font-bold py-3 px-6 rounded-lg hover:bg-green-700 transition">Submit Claim for Review</button>
                 <input type="hidden" id="evidence-square-index">
             </div>
         </div>
+
+        <!-- Floating Vote Needed Pill (for focused / scrolled-away players) -->
+        <button id="vote-needed-pill" class="hidden fixed bottom-5 left-5 z-40 bg-red-600 hover:bg-red-700 text-white font-bold text-sm py-2.5 px-4 rounded-full shadow-xl border border-red-400/60 flex items-center gap-2 transition transform hover:scale-105">
+            <span class="w-2.5 h-2.5 rounded-full bg-white animate-ping inline-block"></span>
+            <span id="vote-needed-pill-text">1 claim needs your vote</span>
+        </button>
+
+        <!-- Non-blocking Toast Notifications -->
+        <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm w-[calc(100%-2.5rem)] pointer-events-none"></div>
     </div>
     
     <script type="module" src="script.js"></script>

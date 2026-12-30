@@ -134,3 +134,27 @@ body {
     50% { transform: scale(1.08); }
 }
 
+.toast-item {
+    animation: toast-in 0.25s ease-out forwards;
+}
+
+@keyframes toast-in {
+    from {
+        opacity: 0;
+        transform: translateY(10px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.claim-urgent-pulse {
+    animation: claim-urgent 1s ease-in-out infinite;
+}
+
+@keyframes claim-urgent {
+    0%, 100% { box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.9); }
+    50% { box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.35); }
+}
+
