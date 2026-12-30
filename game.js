@@ -245,7 +245,7 @@ export async function joinGame(pName, pId) {
 
         if (gameData.mode === 'social') {
             if (playerDoc.exists()) {
-                await updateDoc(playerRef, { playerName: pName });
+                await updateDoc(playerRef, { playerName: pName, lastSeen: serverTimestamp() });
             } else {
                 const initialMarkedCells = Array(5).fill("FFFFF");
                 await setDoc(playerRef, {
@@ -253,14 +253,15 @@ export async function joinGame(pName, pId) {
                     customBoard: null,
                     markedCells: initialMarkedCells,
                     isReady: false,
-                    score: 0
+                    score: 0,
+                    lastSeen: serverTimestamp()
                 });
             }
             ui.boardGridContainer.className = "grid grid-cols-1 lg:grid-cols-[200px_1fr_256px] gap-8 h-full";
             import('./social.js').then(s => s.initSocialGameFlow(gameData, playerDoc.exists() ? playerDoc.data() : null));
         } else {
             if (playerDoc.exists()) {
-                await updateDoc(playerRef, { playerName: pName });
+                await updateDoc(playerRef, { playerName: pName, lastSeen: serverTimestamp() });
                 if (gameData.mode === 'phrase' && gameData.votingEnabled) {
                     ui.boardGridContainer.className = "grid grid-cols-1 lg:grid-cols-[220px_200px_1fr_256px] gap-8 h-full";
                     import('./social.js').then(s => s.initSocialGameFlow(gameData, playerDoc.data()));
@@ -293,7 +294,8 @@ export async function joinGame(pName, pId) {
                         customBoard: customBoard,
                         markedCells: initialMarkedCells,
                         isReady: true,
-                        score: 0
+                        score: 0,
+                        lastSeen: serverTimestamp()
                     };
                     await setDoc(playerRef, newPlayerData);
                     
@@ -303,7 +305,8 @@ export async function joinGame(pName, pId) {
                         playerName: pName,
                         card: JSON.stringify(newCard),
                         markedCells: initialMarkedCells,
-                        score: 0
+                        score: 0,
+                        lastSeen: serverTimestamp()
                     });
                     localCardCache = newCard;
                     localMarkedCache = initialMarkedCells;
@@ -312,6 +315,8 @@ export async function joinGame(pName, pId) {
                 }
             }
         }
+
+        startPresenceHeartbeat(state.gameId, state.playerId);
 
         if (state.currentUser) {
             const userDocRef = doc(db, "users", state.currentUser.uid);
@@ -623,11 +628,32 @@ export async function checkBingo() {
     }
 }
 
+export function startPresenceHeartbeat(gameId, playerId) {
+    const sendBeat = () => {
+        if (state.gameId !== gameId || state.playerId !== playerId || state.currentGameData?.winner) return;
+        const playerRef = doc(db, `activeGames/${gameId}/players`, playerId);
+        updateDoc(playerRef, { lastSeen: serverTimestamp() }).catch(() => {});
+    };
+
+    const intervalId = setInterval(sendBeat, 20000);
+    const onVisChange = () => {
+        if (!document.hidden) sendBeat();
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+
+    registerListener('heartbeat', () => {
+        clearInterval(intervalId);
+        document.removeEventListener('visibilitychange', onVisChange);
+    });
+}
+
 export function listenForLeaderboardUpdates() {
-    if (!ui.leaderboard) return; 
+    if (!ui.leaderboard) return;
+    state.leaderboardPermissionDenied = false;
     const q = query(collection(db, "users"), orderBy("stats.gamesWon", "desc"));
     registerListener('leaderboard', onSnapshot(q, (querySnapshot) => {
         if (!ui.leaderboard) return;
+        state.leaderboardPermissionDenied = false;
         const players = [];
         querySnapshot.forEach((userDoc) => {
             const data = userDoc.data();
@@ -637,12 +663,23 @@ export function listenForLeaderboardUpdates() {
         });
         state.leaderboardData = players;
         renderLeaderboard();
+    }, (error) => {
+        console.warn("Leaderboard listener error:", error.code || error.message);
+        state.leaderboardData = [];
+        state.leaderboardPermissionDenied = true;
+        clearListener('leaderboard');
+        renderLeaderboard();
     }));
 }
 
 export function renderLeaderboard() {
     if (!ui.leaderboard) return;
     ui.leaderboard.innerHTML = '';
+
+    if (state.leaderboardPermissionDenied && !state.currentUser) {
+        ui.leaderboard.innerHTML = '<p class="text-gray-400 text-center py-4">Log in to view the leaderboard.</p>';
+        return;
+    }
     
     let players = state.leaderboardData || [];
     
@@ -680,7 +717,7 @@ export function renderLeaderboard() {
 export function listenForRecentGames() {
     if (!ui.recentGames) return; 
     const q = query(collection(db, "activeGames"), orderBy("createdAt", "desc"), limit(5));
-    onSnapshot(q, (snapshot) => {
+    registerListener('recentGames', onSnapshot(q, (snapshot) => {
         if (!ui.recentGames) return;
         ui.recentGames.innerHTML = '';
         if (snapshot.empty) {
@@ -744,11 +781,13 @@ export function listenForRecentGames() {
             ui.recentGames.appendChild(fragment);
         }
     }, (error) => {
-        console.error("Error fetching recent games:", error);
+        console.warn("Error fetching recent games:", error.code || error.message);
         if (ui.recentGames) {
-            ui.recentGames.innerHTML = '<p class="text-red-500 text-center py-4">Could not load games.</p>';
+            ui.recentGames.innerHTML = state.currentUser
+                ? '<p class="text-red-500 text-center py-4">Could not load games.</p>'
+                : '<p class="text-gray-500 text-center py-4">Log in to load recent phrase sets.</p>';
         }
-    });
+    }));
 }
 
 export function listenForGameUpdates(id) {

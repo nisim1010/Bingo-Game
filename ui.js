@@ -27,7 +27,7 @@ export function assignUIElements() {
         'force-start-btn', 'lobby-players-list', 'prev-board-btn', 'current-board-label', 'next-board-btn', 'veto-board-container',
         'evidence-modal', 'evidence-square-text', 'evidence-input', 'submit-evidence-btn', 'evidence-square-index', 'evidence-image-input', 'evidence-image-preview-container',
         'active-claims-section', 'active-claims-list', 'social-mode-explanation', 'board-grid-container', 'board-col-claims', 'board-col-rare', 'manage-bans-btn',
-        'game-mode-hint', 'toggle-sound-btn'
+        'game-mode-hint', 'toggle-sound-btn', 'evidence-dropzone', 'evidence-upload-status', 'toast-container', 'vote-needed-pill', 'vote-needed-pill-text'
     ];
 
     ids.forEach(id => {
@@ -51,6 +51,184 @@ export function createModal(id, innerHTML) {
     }
     modal.classList.remove('hidden');
     return modal;
+}
+
+export function showToast(message, type = 'info', durationMs = 4500) {
+    if (!ui.toastContainer) return;
+    const colorMap = {
+        success: 'bg-green-700 border-green-400 text-white',
+        error: 'bg-red-700 border-red-400 text-white',
+        warning: 'bg-amber-600 border-amber-300 text-white',
+        info: 'bg-gray-800 border-blue-400 text-gray-100'
+    };
+    const toast = document.createElement('div');
+    toast.className = `toast-item pointer-events-auto px-4 py-3 rounded-lg border shadow-xl text-sm font-medium flex items-start justify-between gap-3 ${colorMap[type] || colorMap.info}`;
+    const textSpan = document.createElement('span');
+    textSpan.textContent = message;
+    const closeBtn = document.createElement('button');
+    closeBtn.className = 'text-white/80 hover:text-white font-bold leading-none';
+    closeBtn.innerHTML = '&times;';
+    closeBtn.onclick = () => toast.remove();
+    toast.appendChild(textSpan);
+    toast.appendChild(closeBtn);
+    ui.toastContainer.appendChild(toast);
+    setTimeout(() => {
+        toast.style.transition = 'opacity 0.3s ease';
+        toast.style.opacity = '0';
+        setTimeout(() => toast.remove(), 300);
+    }, durationMs);
+}
+
+export function openImageLightbox(imgSrc) {
+    const modal = createModal('image-lightbox-modal', `
+        <div class="relative max-w-[95vw] max-h-[95vh] flex items-center justify-center p-2">
+            <button data-action="close" class="fixed top-4 right-5 bg-gray-900/90 hover:bg-gray-800 text-white rounded-full w-10 h-10 text-2xl font-bold flex items-center justify-center border border-gray-600 z-10">&times;</button>
+            <img src="${imgSrc}" class="max-w-[92vw] max-h-[88vh] object-contain rounded-lg shadow-2xl border border-gray-600 cursor-zoom-out">
+        </div>
+    `);
+    const img = modal.querySelector('img');
+    if (img) {
+        img.onclick = () => modal.classList.add('hidden');
+    }
+}
+
+let titleFlashInterval = null;
+let lastFaviconKey = null;
+
+function drawFavicon(badgeCount) {
+    const key = badgeCount > 0 ? `badge_${Math.min(badgeCount, 99)}` : 'clean';
+    if (lastFaviconKey === key) return;
+    lastFaviconKey = key;
+
+    try {
+        const canvas = document.createElement('canvas');
+        canvas.width = 64;
+        canvas.height = 64;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+
+        // Blue rounded square background
+        ctx.fillStyle = '#2563eb';
+        ctx.beginPath();
+        ctx.roundRect(0, 0, 64, 64, 14);
+        ctx.fill();
+
+        // Bold white B
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 40px Arial, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('B', 32, 35);
+
+        // Red notification dot in top-right when action is needed
+        if (badgeCount > 0) {
+            ctx.beginPath();
+            ctx.arc(49, 15, 14, 0, Math.PI * 2);
+            ctx.fillStyle = '#ef4444';
+            ctx.fill();
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = '#111827';
+            ctx.stroke();
+
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 17px Arial, sans-serif';
+            ctx.fillText(badgeCount > 9 ? '9+' : String(badgeCount), 49, 16);
+        }
+
+        let link = document.getElementById('dynamic-favicon');
+        if (!link) {
+            link = document.createElement('link');
+            link.id = 'dynamic-favicon';
+            link.rel = 'icon';
+            document.head.appendChild(link);
+        }
+        link.type = 'image/png';
+        link.href = canvas.toDataURL('image/png');
+    } catch (_) {}
+}
+
+export function playNotificationSound(kind = 'alert') {
+    if (localStorage.getItem('bingo_sound_muted') === 'true') return;
+    try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        if (ctx.state === 'suspended') return; // Respect browser autoplay rules before user interaction
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        if (kind === 'tick') {
+            osc.type = 'sine';
+            osc.frequency.value = 880;
+            gain.gain.setValueAtTime(0.06, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.08);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.09);
+        } else {
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(660, ctx.currentTime);
+            osc.frequency.setValueAtTime(880, ctx.currentTime + 0.09);
+            gain.gain.setValueAtTime(0.11, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.28);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.29);
+        }
+    } catch (_) {}
+}
+
+export function updateTabNotification({ pendingVotes = 0, pendingInvites = state.pendingInviteCount || 0, urgentSeconds = null } = {}) {
+    if (titleFlashInterval) {
+        clearInterval(titleFlashInterval);
+        titleFlashInterval = null;
+    }
+
+    const totalBadge = pendingVotes > 0 ? pendingVotes : pendingInvites;
+    drawFavicon(totalBadge);
+
+    if (pendingVotes > 0) {
+        const baseTitle = `(${pendingVotes}) Phrase Bingo - Vote needed!`;
+        if (urgentSeconds !== null && urgentSeconds <= 15 && document.hidden) {
+            let toggle = false;
+            document.title = `⏰ VOTE NOW (${urgentSeconds}s)! - Phrase Bingo`;
+            titleFlashInterval = setInterval(() => {
+                if (!document.hidden) {
+                    clearInterval(titleFlashInterval);
+                    titleFlashInterval = null;
+                    document.title = baseTitle;
+                    return;
+                }
+                toggle = !toggle;
+                document.title = toggle ? baseTitle : `⏰ VOTE NOW! - Phrase Bingo`;
+            }, 900);
+        } else {
+            document.title = baseTitle;
+        }
+    } else if (pendingInvites > 0) {
+        document.title = `(${pendingInvites}) Phrase Bingo - Game invite!`;
+    } else {
+        document.title = 'Phrase Bingo';
+    }
+
+    // Update sticky in-page vote-needed pill
+    if (ui.voteNeededPill && ui.voteNeededPillText) {
+        const onBoard = ui.boardGameView && !ui.boardGameView.classList.contains('hidden');
+        if (onBoard && pendingVotes > 0) {
+            ui.voteNeededPillText.textContent = `${pendingVotes} claim${pendingVotes === 1 ? '' : 's'} need${pendingVotes === 1 ? 's' : ''} your vote`;
+            ui.voteNeededPill.classList.remove('hidden');
+            ui.voteNeededPill.onclick = () => {
+                if (ui.activeClaimsSection) {
+                    ui.activeClaimsSection.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    ui.activeClaimsSection.classList.add('ring-2', 'ring-yellow-400', 'rounded-lg');
+                    setTimeout(() => ui.activeClaimsSection.classList.remove('ring-2', 'ring-yellow-400', 'rounded-lg'), 1500);
+                }
+            };
+        } else {
+            ui.voteNeededPill.classList.add('hidden');
+        }
+    }
 }
 
 export function showMessage(title, text) {
@@ -127,6 +305,8 @@ export function resetGameUI() {
         ui.bingoBtn.textContent = 'BINGO!';
     }
     if (ui.evidenceModal) ui.evidenceModal.classList.add('hidden');
+    if (ui.voteNeededPill) ui.voteNeededPill.classList.add('hidden');
+    updateTabNotification({ pendingVotes: 0, pendingInvites: state.pendingInviteCount || 0 });
 }
 
 export function configureBoardLayout(gameData) {
@@ -601,6 +781,15 @@ export function renderPlayerProgress(players, currentPlayerId, gameData = null) 
             badge.className = 'bg-blue-600 text-white text-[10px] px-1 rounded flex-shrink-0';
             badge.textContent = 'MGR';
             nameContainer.appendChild(badge);
+        }
+
+        const lastSeenMs = player.lastSeen && player.lastSeen.toMillis ? player.lastSeen.toMillis() : null;
+        if (player.id !== currentPlayerId && lastSeenMs && (Date.now() - lastSeenMs) > 60000) {
+            const offlineDot = document.createElement('span');
+            offlineDot.className = 'text-[10px] text-gray-400 flex-shrink-0';
+            offlineDot.title = 'Inactive / offline (excluded from blocking votes)';
+            offlineDot.textContent = '(offline)';
+            nameContainer.appendChild(offlineDot);
         }
 
         if (!gameData?.winner && isPlayerOneAway(player.markedCells)) {

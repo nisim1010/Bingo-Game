@@ -51,20 +51,25 @@ function init() {
             }
             friends.listenForFriendsAndRequests(user.uid);
             game.listenForUserUpdates(user.uid);
+            // Always re-attach leaderboard & recent games listeners once authenticated
+            game.listenForLeaderboardUpdates();
+            game.listenForRecentGames();
         } else {
             state.currentUser = null;
             state.playerId = null;
+            state.pendingInviteCount = 0;
             updateAuthUI(false, null);
             
             clearListener('friendsUser');
             clearListener('gameUser');
+            clearListener('leaderboard');
+            clearListener('recentGames');
             
             navigate('home');
+            game.listenForLeaderboardUpdates();
+            game.listenForRecentGames();
         }
     });
-
-    game.listenForLeaderboardUpdates();
-    game.listenForRecentGames();
 }
 
 function setupEventListeners() {
