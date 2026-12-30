@@ -1,6 +1,7 @@
-import { db } from './firebase.js';
-import { doc, getDoc, updateDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-import { ui, showMessage, showView, configureBoardLayout, getWinningCells } from './ui.js';
+import { db, functions } from './firebase.js';
+import { doc, updateDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+import { httpsCallable } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js";
+import { ui, showMessage, showToast, showView, configureBoardLayout, getWinningCells } from './ui.js';
 import { state } from './stateManager.js';
 
 let viewingBoardIndex = 0;
@@ -32,9 +33,36 @@ export function initSocialGameFlow(gameData, playerData) {
     }
 }
 
+export function updateDraftLobbyBar() {
+    if (ui.draftGameIdDisplay && state.gameId) {
+        ui.draftGameIdDisplay.textContent = state.gameId;
+    }
+    if (!ui.draftPlayersBar) return;
+    const players = state.currentPlayers || [];
+    if (players.length === 0) {
+        ui.draftPlayersBar.innerHTML = '<span class="text-xs text-gray-500">Waiting for players...</span>';
+        return;
+    }
+    ui.draftPlayersBar.innerHTML = '';
+    players.forEach(p => {
+        const chip = document.createElement('span');
+        const hasVetoes = p.customBoard && p.customBoard.some(sq => sq.state === 'vetoed');
+        const badgeColor = p.isReady
+            ? 'bg-green-900/60 border-green-500 text-green-300'
+            : (hasVetoes ? 'bg-red-900/60 border-red-500 text-red-300' : 'bg-gray-700 border-gray-600 text-gray-200');
+        const statusLabel = p.isReady ? 'Ready ✓' : (hasVetoes ? 'Revising Vetoes' : 'Drafting...');
+        chip.className = `inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border ${badgeColor}`;
+        chip.textContent = `${p.playerName} · ${statusLabel}`;
+        ui.draftPlayersBar.appendChild(chip);
+    });
+}
+
 export function updateLobbyUI() {
     if (state.currentGameData && state.currentGameData.phase === 'drafting') {
         showView('lobby');
+        if (ui.lobbyGameIdDisplay && state.gameId) {
+            ui.lobbyGameIdDisplay.textContent = state.gameId;
+        }
         
         const players = state.currentPlayers || [];
         readyPlayersForReview = players.filter(p => p.isReady && p.id !== state.playerId);
@@ -167,25 +195,16 @@ export function handleNextBoard() {
 
 export async function submitVeto(targetPlayerId, squareIndex) {
     try {
-        const pRef = doc(db, `activeGames/${state.gameId}/players`, targetPlayerId);
-        const pSnap = await getDoc(pRef);
-        if (!pSnap.exists()) return;
-        const targetDocData = pSnap.data();
-
-        const updatedBoard = [...targetDocData.customBoard];
-        updatedBoard[squareIndex].vetoCount = (updatedBoard[squareIndex].vetoCount || 0) + 1;
-        
-        // Simple threshold: 1 veto is enough to flag it. (Can be adjusted)
-        updatedBoard[squareIndex].state = 'vetoed';
-
-        await updateDoc(pRef, {
-            customBoard: updatedBoard,
-            isReady: false // Force them to rewrite
+        const vetoReq = httpsCallable(functions, 'vetoSquare');
+        await vetoReq({
+            gameId: state.gameId,
+            targetPlayerId,
+            squareIndex
         });
-
-        showMessage("Veto Cast", "Square has been flagged for revision.");
+        showToast("Veto cast! The player has been sent back to rewrite that square.", "warning");
     } catch (e) {
-        console.error("Veto failed", e);
+        console.error("Veto failed:", e);
+        showMessage("Veto Failed", e.message || "Could not veto this square. Please try again.");
     }
 }
 
@@ -205,8 +224,10 @@ async function kickPlayer(playerId) {
 
 export function renderDraftBoard(existingBoard = null) {
     ui.draftBoardContainer.innerHTML = '';
+    updateDraftLobbyBar();
     
     let hasVetoes = false;
+    let firstVetoInput = null;
 
     for (let i = 0; i < 25; i++) {
         const existingSquare = existingBoard ? existingBoard[i] : null;
@@ -217,10 +238,14 @@ export function renderDraftBoard(existingBoard = null) {
         inputWrapper.className = 'relative w-full h-32';
 
         const input = document.createElement('textarea');
-        input.className = `w-full h-full p-2 border ${isVetoed ? 'border-red-500 bg-red-900/30' : 'border-gray-600 bg-gray-700'} rounded-md text-sm draft-input`;
+        input.className = `w-full h-full p-2 border ${isVetoed ? 'border-red-500 bg-red-900/30 ring-2 ring-red-500/60' : 'border-gray-600 bg-gray-700'} rounded-md text-sm draft-input`;
         input.placeholder = `Square ${i + 1} prediction...`;
         input.dataset.index = i;
         if (existingSquare) input.value = existingSquare.text;
+        if (isVetoed) {
+            input.dataset.vetoedOriginal = (existingSquare.vetoedText || existingSquare.text || '').trim();
+            if (!firstVetoInput) firstVetoInput = input;
+        }
         
         input.addEventListener('input', validateDrafting);
         
@@ -228,32 +253,50 @@ export function renderDraftBoard(existingBoard = null) {
 
         if (isVetoed) {
             const vetoBadge = document.createElement('span');
-            vetoBadge.textContent = 'Vetoed - Please Rewrite';
-            vetoBadge.className = 'absolute -top-2 right-2 bg-red-600 text-white text-[10px] font-bold px-1 rounded';
+            vetoBadge.textContent = 'Vetoed — Rewrite Required';
+            vetoBadge.className = 'veto-badge absolute -top-2 right-2 bg-red-600 text-white text-[10px] font-bold px-1.5 py-0.5 rounded shadow';
             inputWrapper.appendChild(vetoBadge);
             
-            // Allow them to clear veto state by typing
             input.addEventListener('input', () => {
-                input.classList.remove('border-red-500', 'bg-red-900/30');
-                input.classList.add('border-gray-600', 'bg-gray-700');
-                if (vetoBadge.parentNode) vetoBadge.parentNode.removeChild(vetoBadge);
-            }, { once: true });
+                const changed = input.value.trim().toLowerCase() !== (input.dataset.vetoedOriginal || '').toLowerCase();
+                if (changed && input.value.trim().length > 0) {
+                    input.classList.remove('border-red-500', 'bg-red-900/30', 'ring-2', 'ring-red-500/60');
+                    input.classList.add('border-green-500', 'bg-gray-700');
+                    vetoBadge.textContent = 'Rewritten ✓';
+                    vetoBadge.classList.remove('bg-red-600');
+                    vetoBadge.classList.add('bg-green-600');
+                } else {
+                    input.classList.add('border-red-500', 'bg-red-900/30', 'ring-2', 'ring-red-500/60');
+                    input.classList.remove('border-green-500');
+                    vetoBadge.textContent = 'Vetoed — Rewrite Required';
+                    vetoBadge.classList.add('bg-red-600');
+                    vetoBadge.classList.remove('bg-green-600');
+                }
+            });
         }
 
         ui.draftBoardContainer.appendChild(inputWrapper);
     }
     
     ui.submitDraftBtn.classList.remove('hidden');
-    ui.submitDraftBtn.textContent = hasVetoes ? 'Resubmit Board' : 'Submit Board & Ready Up';
+    ui.submitDraftBtn.textContent = hasVetoes ? 'Resubmit Revised Board' : 'Submit Board & Ready Up';
     
     validateDrafting();
     showView('draft');
+
+    if (firstVetoInput) {
+        setTimeout(() => {
+            firstVetoInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            firstVetoInput.focus();
+        }, 100);
+    }
 }
 
 export function validateDrafting() {
     const inputs = document.querySelectorAll('.draft-input');
     let filledCount = 0;
     let multiConditionCount = 0;
+    let unchangedVetoes = 0;
     
     const multiConditionRegex = /\band\b|(?:^|\s)ו/i;
 
@@ -263,6 +306,11 @@ export function validateDrafting() {
             filledCount++;
             if (multiConditionRegex.test(val)) {
                 multiConditionCount++;
+            }
+        }
+        if (input.dataset.vetoedOriginal !== undefined) {
+            if (!val || val.toLowerCase() === input.dataset.vetoedOriginal.toLowerCase()) {
+                unchangedVetoes++;
             }
         }
     });
@@ -276,14 +324,16 @@ export function validateDrafting() {
         ui.multiConditionCount.classList.remove('text-green-500');
     }
 
-    if (filledCount === 25 && multiConditionCount >= 5) {
+    if (filledCount === 25 && multiConditionCount >= 5 && unchangedVetoes === 0) {
         ui.submitDraftBtn.disabled = false;
         ui.submitDraftBtn.classList.remove('opacity-50', 'cursor-not-allowed');
         ui.draftErrorMsg.textContent = '';
     } else {
         ui.submitDraftBtn.disabled = true;
         ui.submitDraftBtn.classList.add('opacity-50', 'cursor-not-allowed');
-        if (filledCount < 25) {
+        if (unchangedVetoes > 0) {
+            ui.draftErrorMsg.textContent = `Please rewrite ${unchangedVetoes} vetoed square${unchangedVetoes > 1 ? 's' : ''} (highlighted in red) before resubmitting.`;
+        } else if (filledCount < 25) {
             ui.draftErrorMsg.textContent = 'Please fill all 25 squares.';
         } else {
             ui.draftErrorMsg.textContent = 'Need at least 5 multi-condition squares (using "and" or "ו").';
@@ -350,6 +400,7 @@ export function renderSocialBoard(playerData) {
 
         cell.className = `bingo-cell social-cell ${bgColor} hover:opacity-80 transition`;
         cell.textContent = sq.text;
+        cell.title = sq.text;
         
         cell.onclick = () => {
             if (state.currentGameData?.winner) {

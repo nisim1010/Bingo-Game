@@ -2,7 +2,7 @@ import { doc, getDoc, setDoc, addDoc, collection, serverTimestamp, onSnapshot, u
 import { ref, listAll, deleteObject } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-storage.js";
 import { httpsCallable } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js";
 import { db, storage, functions } from './firebase.js';
-import { ui, showMessage, showView, openAuthModal, configureBoardLayout, resetGameUI, renderBingoCard, renderPlayerProgress, renderRarePhrases, renderActiveGamesList, renderWinnerModal, renderCallerUI, celebrateWin } from './ui.js';
+import { ui, showMessage, showToast, showView, openAuthModal, configureBoardLayout, resetGameUI, renderBingoCard, renderPlayerProgress, renderRarePhrases, renderActiveGamesList, renderWinnerModal, renderCallerUI, celebrateWin } from './ui.js';
 import { state, registerListener, clearListener, clearGameListeners, navigate } from './stateManager.js';
 import { renderActiveClaims } from './jury.js';
 
@@ -132,9 +132,13 @@ export function copyGameLink() {
 }
 
 export function copyGameId() {
+    if (!state.gameId) return;
     navigator.clipboard.writeText(state.gameId).then(() => {
-        ui.copyGameIdBtn.textContent = 'Copied!';
-        setTimeout(() => { ui.copyGameIdBtn.textContent = 'Copy'; }, 2000);
+        if (ui.copyGameIdBtn) {
+            ui.copyGameIdBtn.textContent = 'Copied!';
+            setTimeout(() => { ui.copyGameIdBtn.textContent = 'Copy'; }, 2000);
+        }
+        showToast("Game ID copied to clipboard!", "info", 2000);
     });
 }
 
@@ -973,8 +977,14 @@ export function listenForPlayerUpdates(id) {
                 const hasVetoes = currentPlayer.customBoard && currentPlayer.customBoard.some(sq => sq.state === 'vetoed');
                 if (currentPlayer.isReady && !hasVetoes) {
                     import('./social.js').then(s => s.updateLobbyUI());
-                } else if (hasVetoes && ui.draftGameView?.classList.contains('hidden')) {
-                    import('./social.js').then(s => s.renderDraftBoard(currentPlayer.customBoard));
+                } else {
+                    import('./social.js').then(s => {
+                        s.updateDraftLobbyBar();
+                        if (hasVetoes && ui.draftGameView?.classList.contains('hidden')) {
+                            s.renderDraftBoard(currentPlayer.customBoard);
+                            showToast("⚠️ One of your squares was vetoed! Please rewrite the red-outlined square and resubmit.", "warning", 6500);
+                        }
+                    });
                 }
             }
         }

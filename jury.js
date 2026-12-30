@@ -14,6 +14,8 @@ export let selectedEvidenceFiles = [];
 
 let pasteHandlerBound = false;
 let dropzoneBound = false;
+let evidenceModalSessionId = 0;
+let pendingImageProcessing = Promise.resolve();
 const resolvingClaimIds = new Set();
 const alertedClaimIds = new Set();
 const urgentAlertedClaimIds = new Set();
@@ -88,33 +90,40 @@ function setUploadStatus(text, isError = false) {
         : 'text-xs text-blue-300 mt-2 empty:hidden';
 }
 
-async function addEvidenceFiles(rawFiles, sourceLabel = 'Image') {
+async function addEvidenceFiles(rawFiles, sourceLabel = 'Image', sessionId = evidenceModalSessionId) {
     const arr = Array.from(rawFiles || []);
     if (arr.length === 0) return;
 
-    setUploadStatus(`Processing ${arr.length} image${arr.length > 1 ? 's' : ''}...`);
-    let added = 0;
-    const errors = [];
+    const work = (async () => {
+        setUploadStatus(`Processing ${arr.length} image${arr.length > 1 ? 's' : ''}...`);
+        let added = 0;
+        const errors = [];
 
-    for (const file of arr) {
-        try {
-            const processed = await compressImageFile(file);
-            selectedEvidenceFiles.push(processed);
-            added++;
-        } catch (err) {
-            errors.push(err.message);
+        for (const file of arr) {
+            try {
+                const processed = await compressImageFile(file);
+                if (sessionId !== evidenceModalSessionId) return;
+                selectedEvidenceFiles.push(processed);
+                added++;
+            } catch (err) {
+                errors.push(err.message);
+            }
         }
-    }
 
-    renderEvidencePreviews();
+        if (sessionId !== evidenceModalSessionId) return;
+        renderEvidencePreviews();
 
-    if (errors.length > 0) {
-        setUploadStatus(errors.join(' '), true);
-    } else if (added > 0) {
-        setUploadStatus(`${sourceLabel} attached (${selectedEvidenceFiles.length} total). Ready to submit.`);
-    } else {
-        setUploadStatus('');
-    }
+        if (errors.length > 0) {
+            setUploadStatus(errors.join(' '), true);
+        } else if (added > 0) {
+            setUploadStatus(`${sourceLabel} attached (${selectedEvidenceFiles.length} total). Ready to submit.`);
+        } else {
+            setUploadStatus('');
+        }
+    })();
+
+    pendingImageProcessing = pendingImageProcessing.then(() => work, () => work);
+    await work;
 }
 
 function ensureEvidencePasteAndDropListeners() {
@@ -178,6 +187,8 @@ export function openEvidenceModal(squareIndex, isRare = false) {
     if (!sq) return;
 
     ensureEvidencePasteAndDropListeners();
+    evidenceModalSessionId++;
+    const currentSession = evidenceModalSessionId;
 
     ui.evidenceSquareText.textContent = sq.text;
     if (sq.appealCount > 0) {
@@ -194,9 +205,10 @@ export function openEvidenceModal(squareIndex, isRare = false) {
     if (ui.evidenceImageInput) {
         ui.evidenceImageInput.value = '';
         ui.evidenceImageInput.onchange = async (event) => {
-            if (event.target.files.length > 0) {
-                await addEvidenceFiles(event.target.files, 'Image');
-                event.target.value = '';
+            const picked = Array.from(event.target.files || []);
+            event.target.value = '';
+            if (picked.length > 0) {
+                await addEvidenceFiles(picked, 'Image', currentSession);
             }
         };
     }
@@ -245,7 +257,7 @@ function getClaimTiming(claim) {
     const createdMs = claim.createdAt && claim.createdAt.toMillis
         ? claim.createdAt.toMillis()
         : (claim.clientCreatedAt || Date.now());
-    const remainingMs = Math.max(0, (createdMs + durationMs) - Date.now());
+    const remainingMs = Math.min(durationMs, Math.max(0, (createdMs + durationMs) - Date.now()));
     const remainingSec = Math.ceil(remainingMs / 1000);
     const pct = Math.max(0, Math.min(100, (remainingMs / durationMs) * 100));
     return { durationMs, remainingMs, remainingSec, pct };
@@ -287,8 +299,7 @@ function getEligibleVoterInfo(claim) {
 function canCurrentUserVote(claim) {
     if (!state.playerId || claim.playerId === state.playerId) return false;
     if (claim.votes && claim.votes[state.playerId] !== undefined) return false;
-    if (claim.isRare && state.currentGameData?.rarePhrases?.[claim.squareIndex]?.state === 'claimed' &&
-        state.currentGameData.rarePhrases[claim.squareIndex].claimedBy === state.playerId) {
+    if (claim.isRare && state.currentGameData?.rarePhrases?.[claim.squareIndex]?.claimedBy === state.playerId) {
         return false;
     }
     return true;
@@ -397,13 +408,19 @@ export async function submitEvidence() {
         showMessage("Game Over", "This game has already ended.");
         return;
     }
+
+    // Wait for any in-flight clipboard/drop/file image compression to finish first
+    await pendingImageProcessing;
+
     const evidence = ui.evidenceInput.value.trim();
     const squareIndex = parseInt(ui.evidenceSquareIndex.value, 10);
     const isRare = ui.evidenceSquareIndex.dataset.isRare === "true";
     let files = [...selectedEvidenceFiles];
 
     if (files.length === 0 && ui.evidenceImageInput && ui.evidenceImageInput.files.length > 0) {
-        await addEvidenceFiles(ui.evidenceImageInput.files, 'Image');
+        const picked = Array.from(ui.evidenceImageInput.files);
+        ui.evidenceImageInput.value = '';
+        await addEvidenceFiles(picked, 'Image', evidenceModalSessionId);
         files = [...selectedEvidenceFiles];
     }
 
@@ -479,9 +496,11 @@ export async function submitEvidence() {
         }
 
         ui.evidenceModal.classList.add('hidden');
+        evidenceModalSessionId++;
         selectedEvidenceFiles = [];
         setUploadStatus('');
         if (ui.evidenceImageInput) ui.evidenceImageInput.value = '';
+        renderEvidencePreviews();
         showToast("Claim submitted! The jury has 75 seconds to vote.", "info");
     } catch (e) {
         console.error(e);
@@ -765,8 +784,10 @@ export function renderActiveClaims(claims) {
         timerWrap.appendChild(timerBarTrack);
         div.appendChild(timerWrap);
 
-        const hasTextEvidence = !!claim.evidence;
-        const images = claim.evidenceImages || (claim.evidenceImage ? [claim.evidenceImage] : []);
+        const hasTextEvidence = !!(claim.evidence && claim.evidence.trim());
+        const images = Array.isArray(claim.evidenceImages)
+            ? claim.evidenceImages.filter(Boolean)
+            : (claim.evidenceImage ? [claim.evidenceImage] : []);
         const hasImages = images.length > 0;
 
         if (hasTextEvidence || hasImages) {
@@ -777,12 +798,13 @@ export function renderActiveClaims(claims) {
                 let htmlContent = `<div id="evidence-viewer-body" class="space-y-4 max-h-[70vh] overflow-y-auto pr-2 text-left">`;
 
                 if (hasTextEvidence) {
-                    const isLink = claim.evidence.startsWith('http');
+                    const trimmed = claim.evidence.trim();
+                    const isLink = /^https?:\/\//i.test(trimmed);
                     if (isLink) {
-                        htmlContent += `<p class="text-gray-300"><strong>Link:</strong> <br><a href="${claim.evidence}" target="_blank" rel="noopener noreferrer" class="text-blue-400 underline break-all">${claim.evidence}</a></p>`;
+                        htmlContent += `<div><p class="text-xs font-semibold uppercase text-gray-400 mb-1">Link</p><a href="${trimmed}" target="_blank" rel="noopener noreferrer" class="text-blue-400 underline break-all">${trimmed}</a></div>`;
                     } else {
-                        const escaped = claim.evidence.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                        htmlContent += `<div class="bg-gray-700 p-3 rounded text-gray-200 whitespace-pre-wrap">${escaped}</div>`;
+                        const escaped = trimmed.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                        htmlContent += `<div><p class="text-xs font-semibold uppercase text-gray-400 mb-1">Explanation</p><div class="bg-gray-700 p-3 rounded text-gray-200 whitespace-pre-wrap">${escaped}</div></div>`;
                     }
                 }
 
@@ -790,18 +812,17 @@ export function renderActiveClaims(claims) {
                     if (hasTextEvidence) {
                         htmlContent += `<hr class="border-gray-600">`;
                     }
-                    htmlContent += `<p class="text-xs text-gray-400">Click an image to zoom fullscreen:</p>`;
+                    htmlContent += `<div><p class="text-xs font-semibold uppercase text-gray-400 mb-2">Image Proof (click to zoom)</p>`;
                     htmlContent += `<div class="grid grid-cols-1 gap-3">`;
                     images.forEach(imgSrc => {
                         htmlContent += `<img data-zoom-src="${imgSrc}" src="${imgSrc}" class="w-full h-auto rounded border border-gray-600 object-contain max-h-[55vh] mx-auto cursor-zoom-in hover:opacity-95 transition">`;
                     });
-                    htmlContent += `</div>`;
+                    htmlContent += `</div></div>`;
                 }
 
                 htmlContent += `</div>`;
                 showMessage("Submitted Evidence", htmlContent);
 
-                // Attach click-to-zoom lightbox handlers
                 document.querySelectorAll('#evidence-viewer-body img[data-zoom-src]').forEach(imgEl => {
                     imgEl.onclick = () => openImageLightbox(imgEl.dataset.zoomSrc);
                 });

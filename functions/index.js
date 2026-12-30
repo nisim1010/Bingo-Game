@@ -555,9 +555,63 @@ exports.voteOnClaim = onCall(async (request) => {
         const claimData = claimDoc.data();
         if (claimData.status !== 'pending') throw new HttpsError('failed-precondition', 'Claim no longer pending');
         if (claimData.playerId === voterId) throw new HttpsError('permission-denied', 'You cannot vote on your own claim');
+
+        if (claimData.isRare) {
+            const gDoc = await transaction.get(db.collection('activeGames').doc(gameId));
+            const rareSquare = gDoc.exists ? gDoc.data().rarePhrases?.[claimData.squareIndex] : null;
+            if (rareSquare && rareSquare.state === 'claimed' && rareSquare.claimedBy === voterId) {
+                throw new HttpsError('permission-denied', 'You cannot vote while defending your own Ultra Rare phrase');
+            }
+        }
         
         await evaluateClaimStatus(transaction, gameId, claimRef, claimData, voterId, isApprove);
     });
+    return { success: true };
+});
+
+exports.vetoSquare = onCall(async (request) => {
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Must be logged in.');
+    const voterId = request.auth.uid;
+    const { gameId, targetPlayerId, squareIndex } = request.data;
+
+    if (!gameId || !targetPlayerId || squareIndex === undefined || squareIndex === null) {
+        throw new HttpsError('invalid-argument', 'gameId, targetPlayerId, and squareIndex are required.');
+    }
+    if (targetPlayerId === voterId) {
+        throw new HttpsError('permission-denied', 'You cannot veto your own square.');
+    }
+
+    const gameRef = db.collection('activeGames').doc(gameId);
+    const targetPlayerRef = db.collection(`activeGames/${gameId}/players`).doc(targetPlayerId);
+
+    await db.runTransaction(async (transaction) => {
+        const gameDoc = await transaction.get(gameRef);
+        if (!gameDoc.exists) throw new HttpsError('not-found', 'Game not found.');
+        if (gameDoc.data().phase !== 'drafting') {
+            throw new HttpsError('failed-precondition', 'Vetoes are only allowed during the drafting phase.');
+        }
+
+        const targetDoc = await transaction.get(targetPlayerRef);
+        if (!targetDoc.exists) throw new HttpsError('not-found', 'Target player not found.');
+
+        const targetData = targetDoc.data();
+        if (!Array.isArray(targetData.customBoard) || !targetData.customBoard[squareIndex]) {
+            throw new HttpsError('invalid-argument', 'Invalid square index.');
+        }
+
+        const updatedBoard = [...targetData.customBoard];
+        const sq = { ...updatedBoard[squareIndex] };
+        sq.vetoCount = (sq.vetoCount || 0) + 1;
+        sq.state = 'vetoed';
+        sq.vetoedText = sq.text;
+        updatedBoard[squareIndex] = sq;
+
+        transaction.update(targetPlayerRef, {
+            customBoard: updatedBoard,
+            isReady: false
+        });
+    });
+
     return { success: true };
 });
 

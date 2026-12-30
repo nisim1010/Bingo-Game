@@ -27,7 +27,8 @@ export function assignUIElements() {
         'force-start-btn', 'lobby-players-list', 'prev-board-btn', 'current-board-label', 'next-board-btn', 'veto-board-container',
         'evidence-modal', 'evidence-square-text', 'evidence-input', 'submit-evidence-btn', 'evidence-square-index', 'evidence-image-input', 'evidence-image-preview-container',
         'active-claims-section', 'active-claims-list', 'social-mode-explanation', 'board-grid-container', 'board-col-claims', 'board-col-rare', 'manage-bans-btn',
-        'game-mode-hint', 'toggle-sound-btn', 'evidence-dropzone', 'evidence-upload-status', 'toast-container', 'vote-needed-pill', 'vote-needed-pill-text'
+        'game-mode-hint', 'toggle-sound-btn', 'evidence-dropzone', 'evidence-upload-status', 'toast-container', 'vote-needed-pill', 'vote-needed-pill-text',
+        'draft-game-id-display', 'draft-players-bar', 'lobby-game-id-display'
     ];
 
     ids.forEach(id => {
