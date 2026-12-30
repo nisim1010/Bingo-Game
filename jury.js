@@ -1,30 +1,74 @@
-import { db, storage } from './firebase.js';
-import { doc, updateDoc, getDocs, collection, onSnapshot, query, where, runTransaction, getDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-import { ref, uploadBytes, getDownloadURL } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-storage.js";
-import { ui, showMessage } from './ui.js';
-import { state } from './script.js';
+import { db, storage, functions } from './firebase.js';
+import { doc, getDoc, updateDoc, getDocs, collection, query, where, onSnapshot, deleteDoc, runTransaction } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+import { ref, uploadBytes, getDownloadURL, deleteObject } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-storage.js";
+import { httpsCallable } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js";
+import { state, registerListener } from './stateManager.js';
+import { ui, showMessage, showView } from './ui.js';
+
+export let selectedEvidenceFiles = [];
 
 export function openEvidenceModal(squareIndex, isRare = false) {
-    const playerData = state.currentPlayers.find(p => p.id === state.playerId);
-    if (!playerData) return;
-    
-    let sq;
-    if (isRare) {
-        sq = state.currentGameData.rarePhrases[squareIndex];
-    } else {
-        sq = playerData.customBoard[squareIndex];
+    if (!state.currentGameData) return;
+    if (state.currentGameData.winner) {
+        showMessage("Game Over", "This game has already ended.");
+        return;
     }
+    const sq = isRare 
+        ? state.currentGameData.rarePhrases[squareIndex] 
+        : state.currentPlayers.find(p => p.id === state.playerId)?.customBoard[squareIndex];
+    if (!sq) return;
     
     ui.evidenceSquareText.textContent = sq.text;
-    if (sq.state === 'denied') {
-        const attemptsLeft = 3 - (sq.appealCount || 0);
+    if (sq.appealCount > 0) {
+        const attemptsLeft = 3 - sq.appealCount;
         ui.evidenceSquareText.innerHTML += `<br><span class="text-red-400 text-xs">Appeals remaining: ${attemptsLeft}</span>`;
     }
     
     ui.evidenceSquareIndex.value = squareIndex;
     ui.evidenceSquareIndex.dataset.isRare = isRare ? "true" : "false";
     ui.evidenceInput.value = '';
+    
+    // Clear files
+    selectedEvidenceFiles = [];
+    if (ui.evidenceImageInput) {
+        ui.evidenceImageInput.value = '';
+        // Attach listener here to guarantee it runs even if script.js is cached
+        ui.evidenceImageInput.onchange = (event) => {
+            if (event.target.files.length > 0) {
+                selectedEvidenceFiles.push(...Array.from(event.target.files));
+                renderEvidencePreviews();
+                event.target.value = ''; // Reset input
+            }
+        };
+    }
+    renderEvidencePreviews();
+    
     ui.evidenceModal.classList.remove('hidden');
+}
+
+export function renderEvidencePreviews() {
+    if (!ui.evidenceImagePreviewContainer) return;
+    ui.evidenceImagePreviewContainer.innerHTML = '';
+    selectedEvidenceFiles.forEach((file, index) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'relative group';
+        
+        const img = document.createElement('img');
+        img.src = URL.createObjectURL(file);
+        img.className = 'w-full h-20 object-cover rounded border border-gray-600';
+        
+        const removeBtn = document.createElement('button');
+        removeBtn.className = 'absolute top-1 right-1 bg-red-600 text-white rounded-full w-5 h-5 flex items-center justify-center text-xs opacity-0 group-hover:opacity-100 transition';
+        removeBtn.innerHTML = '&times;';
+        removeBtn.onclick = () => {
+            selectedEvidenceFiles.splice(index, 1);
+            renderEvidencePreviews();
+        };
+        
+        wrap.appendChild(img);
+        wrap.appendChild(removeBtn);
+        ui.evidenceImagePreviewContainer.appendChild(wrap);
+    });
 }
 
 export async function showClaimStats(squareIndex, sq, isRare = false, forcePending = false) {
@@ -62,7 +106,8 @@ export async function showClaimStats(squareIndex, sq, isRare = false, forcePendi
         let thirdBoxHtml = '';
         let withdrawHtml = '';
         if (targetStatus === 'pending') {
-            const totalVoters = state.currentPlayers.length - 1;
+            const isStealAttempt = isRare && sq.state === 'claimed';
+            const totalVoters = Math.max(1, state.currentPlayers.length - (isStealAttempt ? 2 : 1));
             const remainingVotes = totalVoters - (approvals + denials);
             thirdBoxHtml = `
                 <div class="bg-gray-700 p-2 rounded text-gray-300">
@@ -87,7 +132,7 @@ export async function showClaimStats(squareIndex, sq, isRare = false, forcePendi
         
         const statsHtml = `
             <div class="text-center mt-4">
-                <p class="text-xl font-bold text-gray-200 mb-4">${claim.evidence ? 'Evidence Submitted' : 'Image Evidence Submitted'}</p>
+                <p class="text-xl font-bold text-gray-200 mb-4">Evidence Submitted</p>
                 <div class="grid grid-cols-3 gap-2 sm:gap-4 text-sm sm:text-lg">
                     <div class="bg-green-900/50 p-2 rounded text-green-400">
                         <span class="block text-2xl font-bold">${approvals}</span> Approvals
@@ -121,12 +166,22 @@ export async function showClaimStats(squareIndex, sq, isRare = false, forcePendi
 }
 
 export async function submitEvidence() {
+    if (state.currentGameData && state.currentGameData.winner) {
+        ui.evidenceModal?.classList.add('hidden');
+        showMessage("Game Over", "This game has already ended.");
+        return;
+    }
     const evidence = ui.evidenceInput.value.trim();
     const squareIndex = parseInt(ui.evidenceSquareIndex.value, 10);
     const isRare = ui.evidenceSquareIndex.dataset.isRare === "true";
-    const file = ui.evidenceImageInput ? ui.evidenceImageInput.files[0] : null;
+    let files = selectedEvidenceFiles;
     
-    if (!evidence && !file) {
+    // Fallback in case event listener failed
+    if (files.length === 0 && ui.evidenceImageInput && ui.evidenceImageInput.files.length > 0) {
+        files = Array.from(ui.evidenceImageInput.files);
+    }
+    
+    if (!evidence && files.length === 0) {
         showMessage("Error", "Please provide a link, explanation, or an image.");
         return;
     }
@@ -138,13 +193,17 @@ export async function submitEvidence() {
         const { setDoc, serverTimestamp } = await import("https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js");
         const claimRef = doc(collection(db, `activeGames/${state.gameId}/claims`));
         
-        let evidenceImage = null;
-        if (file && storage) {
-            const fileExt = file.name.split('.').pop();
-            const fileName = `proof_${Date.now()}.${fileExt}`;
-            const fileRef = ref(storage, `activeGames/${state.gameId}/claims/${claimRef.id}/${fileName}`);
-            await uploadBytes(fileRef, file);
-            evidenceImage = await getDownloadURL(fileRef);
+        let evidenceImages = [];
+        if (files.length > 0 && storage) {
+            for (let i = 0; i < files.length; i++) {
+                const file = files[i];
+                const fileExt = file.name.split('.').pop();
+                const fileName = `proof_${Date.now()}_${i}.${fileExt}`;
+                const fileRef = ref(storage, `activeGames/${state.gameId}/claims/${claimRef.id}/${fileName}`);
+                await uploadBytes(fileRef, file);
+                const url = await getDownloadURL(fileRef);
+                evidenceImages.push(url);
+            }
         }
 
         await setDoc(claimRef, {
@@ -153,7 +212,7 @@ export async function submitEvidence() {
             squareIndex: squareIndex,
             isRare: isRare,
             evidence: evidence,
-            evidenceImage: evidenceImage,
+            evidenceImages: evidenceImages,
             status: 'pending',
             votes: {},
             createdAt: serverTimestamp()
@@ -195,9 +254,12 @@ export async function submitEvidence() {
 }
 
 export function listenForClaims() {
-    if (state.unsubscribe.claims) return;
-    const q = query(collection(db, `activeGames/${state.gameId}/claims`), where("status", "==", "pending"));
-    state.unsubscribe.claims = onSnapshot(q, (snapshot) => {
+    if (!state.gameId) return;
+    const currentGameId = state.gameId;
+    const q = query(collection(db, `activeGames/${currentGameId}/claims`), where("status", "==", "pending"));
+    
+    registerListener('claims', onSnapshot(q, (snapshot) => {
+        if (state.gameId !== currentGameId) return;
         const claims = [];
         snapshot.forEach(doc => {
             claims.push({ id: doc.id, ...doc.data() });
@@ -214,10 +276,12 @@ export function listenForClaims() {
                 }
             });
         }
-    });
+    }, (error) => {
+        console.error("Error listening for claims:", error);
+    }));
 }
 
-function renderActiveClaims(claims) {
+export function renderActiveClaims(claims) {
     if (!ui.activeClaimsList) return;
     ui.activeClaimsList.innerHTML = '';
     
@@ -225,6 +289,23 @@ function renderActiveClaims(claims) {
         ui.activeClaimsList.innerHTML = '<p class="text-gray-500 italic text-sm">No active claims to review.</p>';
         return;
     }
+
+    // Sort claims: action required first (unvoted), then action not required (voted, own claims, stolen square owners)
+    claims.sort((a, b) => {
+        const getPriority = (claim) => {
+            let isOwnerOfStolenSquare = false;
+            if (claim.isRare && state.currentGameData) {
+                const rareSquare = state.currentGameData.rarePhrases[claim.squareIndex];
+                if (rareSquare && rareSquare.state === 'claimed' && rareSquare.claimedBy === state.playerId) {
+                    isOwnerOfStolenSquare = true;
+                }
+            }
+            const myVote = claim.votes && claim.votes[state.playerId];
+            const canVote = myVote === undefined && claim.playerId !== state.playerId && !isOwnerOfStolenSquare;
+            return canVote ? 0 : 1; // 0 (top) for action required, 1 (bottom) otherwise
+        };
+        return getPriority(a) - getPriority(b);
+    });
 
     claims.forEach(claim => {
         const div = document.createElement('div');
@@ -253,7 +334,7 @@ function renderActiveClaims(claims) {
             }
         }
 
-        const myVote = claim.votes[state.playerId];
+        const myVote = (claim.votes || {})[state.playerId];
         const statusBadge = document.createElement('span');
         if (myVote !== undefined) {
             statusBadge.textContent = myVote ? 'You Approved' : 'You Denied';
@@ -276,31 +357,41 @@ function renderActiveClaims(claims) {
         div.appendChild(header);
         div.appendChild(claimText);
         
-        if (claim.evidence) {
-            const isLink = claim.evidence.startsWith('http');
-            const evidenceLink = document.createElement(isLink ? 'a' : 'button');
-            evidenceLink.className = isLink 
-                ? 'text-blue-400 underline truncate block text-left' 
-                : 'text-gray-300 hover:text-white truncate block text-left cursor-pointer';
-            evidenceLink.textContent = claim.evidence;
-            
-            if (isLink) {
-                evidenceLink.href = claim.evidence;
-                evidenceLink.target = '_blank';
-            } else {
-                evidenceLink.onclick = () => showMessage("Evidence Explanation", claim.evidence);
-            }
-            div.appendChild(evidenceLink);
-        }
+        const hasTextEvidence = !!claim.evidence;
+        const hasImages = !!claim.evidenceImage || (claim.evidenceImages && claim.evidenceImages.length > 0);
 
-        if (claim.evidenceImage) {
-            const imgEl = document.createElement('img');
-            imgEl.src = claim.evidenceImage;
-            imgEl.className = 'w-full rounded mt-2 mb-2 object-cover max-h-48 cursor-pointer border border-gray-600 hover:opacity-90';
-            imgEl.onclick = () => {
-                showMessage("Image Evidence", `<img src="${claim.evidenceImage}" class="max-w-full max-h-[60vh] mx-auto rounded object-contain mt-2">`);
+        if (hasTextEvidence || hasImages) {
+            const viewBtn = document.createElement('button');
+            viewBtn.className = 'w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded mt-2 transition';
+            viewBtn.textContent = 'View Full Evidence';
+            viewBtn.onclick = () => {
+                let htmlContent = `<div class="space-y-4 max-h-[70vh] overflow-y-auto pr-2">`;
+                
+                if (hasTextEvidence) {
+                    const isLink = claim.evidence.startsWith('http');
+                    if (isLink) {
+                        htmlContent += `<p class="text-gray-300"><strong>Link:</strong> <br><a href="${claim.evidence}" target="_blank" class="text-blue-400 underline break-all">${claim.evidence}</a></p>`;
+                    } else {
+                        htmlContent += `<div class="bg-gray-700 p-3 rounded text-gray-200 whitespace-pre-wrap">${claim.evidence}</div>`;
+                    }
+                }
+                
+                const images = claim.evidenceImages || (claim.evidenceImage ? [claim.evidenceImage] : []);
+                if (images.length > 0) {
+                    if (hasTextEvidence) {
+                        htmlContent += `<hr class="border-gray-600">`;
+                    }
+                    htmlContent += `<div class="grid grid-cols-1 gap-4">`;
+                    images.forEach(imgSrc => {
+                        htmlContent += `<img src="${imgSrc}" class="w-full h-auto rounded border border-gray-600 object-contain max-h-[60vh] mx-auto">`;
+                    });
+                    htmlContent += `</div>`;
+                }
+                
+                htmlContent += `</div>`;
+                showMessage("Submitted Evidence", htmlContent);
             };
-            div.appendChild(imgEl);
+            div.appendChild(viewBtn);
         }
 
         // Calculate progress
@@ -319,11 +410,17 @@ function renderActiveClaims(claims) {
             });
         }
         
+        const totalVotesCast = approvals + denials;
+        const voteCountEl = document.createElement('p');
+        voteCountEl.className = 'text-xs text-gray-300 mt-1 flex justify-between';
+        voteCountEl.innerHTML = `<span>Votes: <strong>${totalVotesCast}</strong> / ${jurySize}</span><span><span class="text-green-400">${approvals}✓</span> · <span class="text-red-400">${denials}✕</span></span>`;
+        div.appendChild(voteCountEl);
+
         const approvePct = (approvals / jurySize) * 100;
         const denyPct = (denials / jurySize) * 100;
         
         const progressDiv = document.createElement('div');
-        progressDiv.className = 'w-full bg-gray-900 rounded-full h-2 mt-2 flex overflow-hidden opacity-80';
+        progressDiv.className = 'w-full bg-gray-900 rounded-full h-2 mt-1 flex overflow-hidden opacity-80';
         progressDiv.innerHTML = `
             <div class="bg-green-500 h-2 transition-all duration-300" style="width: ${approvePct}%"></div>
             <div class="bg-red-500 h-2 transition-all duration-300" style="width: ${denyPct}%"></div>
@@ -338,12 +435,27 @@ function renderActiveClaims(claims) {
             const approveBtn = document.createElement('button');
             approveBtn.textContent = 'Approve';
             approveBtn.className = 'flex-1 bg-green-600 hover:bg-green-700 text-white font-bold py-1 rounded transition';
-            approveBtn.onclick = () => voteOnClaim(claim.id, true);
             
             const denyBtn = document.createElement('button');
             denyBtn.textContent = 'Deny';
             denyBtn.className = 'flex-1 bg-red-600 hover:bg-red-700 text-white font-bold py-1 rounded transition';
-            denyBtn.onclick = () => voteOnClaim(claim.id, false);
+
+            const castVote = async (isApprove) => {
+                approveBtn.disabled = true;
+                denyBtn.disabled = true;
+                approveBtn.classList.add('opacity-50');
+                denyBtn.classList.add('opacity-50');
+                const ok = await voteOnClaim(claim.id, isApprove);
+                if (!ok) {
+                    approveBtn.disabled = false;
+                    denyBtn.disabled = false;
+                    approveBtn.classList.remove('opacity-50');
+                    denyBtn.classList.remove('opacity-50');
+                }
+            };
+
+            approveBtn.onclick = () => castVote(true);
+            denyBtn.onclick = () => castVote(false);
             
             btnDiv.appendChild(approveBtn);
             btnDiv.appendChild(denyBtn);
@@ -356,136 +468,39 @@ function renderActiveClaims(claims) {
 
 export async function voteOnClaim(claimId, isApprove) {
     try {
-        const claimRef = doc(db, `activeGames/${state.gameId}/claims`, claimId);
-        
-        await runTransaction(db, async (transaction) => {
-            const claimDoc = await transaction.get(claimRef);
-            if (!claimDoc.exists()) throw "Claim not found";
-            
-            const claimData = claimDoc.data();
-            
-            // PRE-FETCH player doc and game doc
-            const pRef = doc(db, `activeGames/${state.gameId}/players`, claimData.playerId);
-            const pDoc = await transaction.get(pRef);
-            const gameRef = doc(db, `activeGames`, state.gameId);
-            const gDoc = await transaction.get(gameRef);
-            
-            const newVotes = { ...claimData.votes };
-            newVotes[state.playerId] = isApprove;
-            
-            // Calculate total approvals/denials
-            let approvals = 0;
-            let denials = 0;
-            for (const pid in newVotes) {
-                if (newVotes[pid]) approvals++;
-                else denials++;
-            }
-
-            const lobbySize = state.currentPlayers ? state.currentPlayers.length : 1;
-            
-            // By default, everyone except the claimant is on the jury.
-            let jurySize = Math.max(1, lobbySize - 1);
-            
-            // If this is a rare steal attempt, exclude the current owner too.
-            const isStealAttempt = claimData.isRare && gDoc.data().rarePhrases[claimData.squareIndex].state === 'claimed';
-            if (isStealAttempt) {
-                jurySize = Math.max(1, lobbySize - 2); 
-            }
-            
-            const totalVoters = jurySize;
-            const remainingVotes = totalVoters - (approvals + denials);
-            const targetApprovals = Math.floor(totalVoters / 2) + 1;
-            
-            let newStatus = 'pending';
-
-            if (approvals >= targetApprovals) {
-                newStatus = 'approved';
-            } else if (approvals + remainingVotes < targetApprovals) {
-                // Mathematically impossible to reach target approvals
-                newStatus = 'denied';
-            }
-
-            // Special logic for rare competitive phrases
-            if (claimData.isRare) {
-                const rarePhrases = [...gDoc.data().rarePhrases];
-                const rareSquare = rarePhrases[claimData.squareIndex];
-                
-                if (newStatus === 'approved') {
-                    const netApprovals = approvals - denials;
-                    
-                    if (rareSquare.state === 'claimed') {
-                        // Steal SUCCESS!
-                        // Deduct points from previous owner
-                        const prevOwnerRef = doc(db, `activeGames/${state.gameId}/players`, rareSquare.claimedBy);
-                        const prevOwnerDoc = await transaction.get(prevOwnerRef);
-                        if (prevOwnerDoc.exists()) {
-                            transaction.update(prevOwnerRef, { score: (prevOwnerDoc.data().score || 0) - 300 });
-                        }
-                    }
-                    
-                    // Award to new owner
-                    rareSquare.state = 'claimed';
-                    rareSquare.claimedBy = claimData.playerId;
-                    rareSquare.claimedByName = claimData.playerName;
-                    rareSquare.netApprovals = netApprovals;
-                    if (pDoc.exists()) {
-                        transaction.update(pRef, { score: (pDoc.data().score || 0) + 300 });
-                    }
-                } else if (newStatus === 'denied') {
-                    // Record strike for this player
-                    const pState = rareSquare.playerStates || {};
-                    pState[claimData.playerId] = (pState[claimData.playerId] || 0) + 1;
-                    rareSquare.playerStates = pState;
-                    
-                    if (rareSquare.state === 'pending_claim') {
-                        rareSquare.state = 'draft'; // Revert back
-                    }
-                }
-                
-                transaction.update(gameRef, { rarePhrases });
-            } else {
-                // Regular board logic
-                if (newStatus !== 'pending') {
-                    if (pDoc.exists()) {
-                        const cBoard = [...pDoc.data().customBoard];
-                        cBoard[claimData.squareIndex].state = newStatus === 'approved' ? 'claimed' : 'denied';
-                        
-                        if (newStatus === 'denied') {
-                            cBoard[claimData.squareIndex].appealCount = (cBoard[claimData.squareIndex].appealCount || 0) + 1;
-                            if (cBoard[claimData.squareIndex].appealCount >= 3) {
-                                cBoard[claimData.squareIndex].state = 'locked_failed';
-                            }
-                        }
-                        
-                        let updateData = { customBoard: cBoard };
-                        
-                        if (newStatus === 'approved') {
-                            let markedCells = [...pDoc.data().markedCells];
-                            const row = cBoard[claimData.squareIndex].row;
-                            const col = cBoard[claimData.squareIndex].col;
-                            const rowArr = markedCells[row].split('');
-                            rowArr[col] = 'T';
-                            markedCells[row] = rowArr.join('');
-                            
-                            updateData.markedCells = markedCells;
-                        }
-                        
-                        transaction.update(pRef, updateData);
-                    }
-                }
-            }
-
-            transaction.update(claimRef, { votes: newVotes, status: newStatus });
-        });
-    } catch(e) {
-        console.error("Vote failed", e);
-        showMessage("Error", "Could not cast vote.");
+        const voteReq = httpsCallable(functions, 'voteOnClaim');
+        await voteReq({ gameId: state.gameId, claimId: claimId, isApprove: isApprove });
+        return true;
+    } catch (error) {
+        console.error("Error voting on claim:", error);
+        showMessage("Error", error.message || "Could not cast vote.");
+        return false;
     }
 }
 
 export async function withdrawClaim(claimId, squareIndex, isRare) {
     try {
         const claimRef = doc(db, `activeGames/${state.gameId}/claims`, claimId);
+        
+        // Retrieve claim to check for attached images
+        const claimDoc = await getDoc(claimRef);
+        if (claimDoc.exists()) {
+            const data = claimDoc.data();
+            const images = data.evidenceImages || (data.evidenceImage ? [data.evidenceImage] : []);
+            
+            // Delete images from Storage if they exist
+            if (images.length > 0 && storage) {
+                for (const imgUrl of images) {
+                    try {
+                        const fileRef = ref(storage, imgUrl);
+                        await deleteObject(fileRef);
+                    } catch (storageErr) {
+                        console.warn("Could not delete image from storage:", storageErr);
+                    }
+                }
+            }
+        }
+        
         await deleteDoc(claimRef);
         
         if (isRare) {
@@ -514,7 +529,7 @@ export async function withdrawClaim(claimId, squareIndex, isRare) {
             }
         }
         
-        ui.messageModal.classList.add('hidden');
+        ui.messageModal?.classList.add('hidden');
         showMessage("Withdrawn", "Your claim has been successfully withdrawn. No penalty was applied.");
     } catch (e) {
         console.error("Error withdrawing:", e);

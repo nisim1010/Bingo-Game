@@ -1,4 +1,4 @@
-import { state } from './script.js';
+import { state } from './stateManager.js';
 import { db, storage } from './firebase.js';
 import { doc, getDoc, updateDoc, arrayRemove, deleteDoc, collection, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 import { ref, listAll, deleteObject } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-storage.js";
@@ -8,25 +8,26 @@ export const ui = {};
 export function assignUIElements() {
     const ids = [
         'app', 'auth-container', 'user-info', 'user-display-name', 'logout-btn', 'login-register-buttons', 
-        'login-btn-nav', 'register-btn-nav', 'auth-modal', 'friend-requests-btn', 'friend-requests-count', 
-        'friend-requests-modal', 'phrases-input', 'phrase-count', 'error-message', 
+        'login-btn-nav', 'register-btn-nav', 'friend-requests-btn', 'friend-requests-count', 
+        'phrases-input', 'phrase-count', 'error-message', 
         'create-game-btn', 'game-link-input', 'copy-link-btn', 'go-to-my-card-btn', 
         'bingo-card-container', 'player-name-display', 'player-score-display', 'bingo-btn', 
-        'winner-modal', 'message-modal', 'leaderboard', 'recent-games', 'live-players-container', 
+        'leaderboard', 'recent-games', 'live-players-container', 
         'rare-phrases-input', 'rare-phrase-count', 'rare-phrases-container', 
         'active-games-container', 'active-games-list', 'join-by-id-input', 'join-by-id-btn', 'friends-list',
         'go-to-create-btn', 'go-to-join-btn', 'home-game-view', 'mode-game-view', 'select-phrase-bingo-btn', 'create-game-view', 'join-game-view', 
         'link-game-view', 'board-game-view', 'loading-spinner', 'game-id-display', 'copy-game-id-btn',
         'friend-search-input', 'friend-search-btn', 'friend-search-results', 'leaderboard-panel', 'friends-panel',
-        'leaderboard-tab-btn', 'friends-tab-btn', 'invite-modal', 'game-invites-btn', 'game-invites-count',
-        'game-invites-modal', 'profile-modal', 'page-title', 'back-to-home-btn', 'game-invites-container', 'game-invites-list',
+        'leaderboard-tab-btn', 'friends-tab-btn', 'game-invites-btn', 'game-invites-count',
+        'page-title', 'back-to-home-btn', 'game-invites-container', 'game-invites-list',
         'global-leaderboard-btn', 'friends-leaderboard-btn', 'select-classic-bingo-btn', 'select-social-bingo-btn', 'rare-phrases-input-container',
         'rare-phrases-section', 'caller-ui-section', 'current-draw-display', 'draw-next-btn', 'previous-draws-container',
         'score-display-wrapper', 'common-phrases-input-container', 'draft-game-view', 'draft-board-container',
         'submit-draft-btn', 'multi-condition-count', 'draft-error-msg', 'lobby-game-view', 'manager-controls',
         'force-start-btn', 'lobby-players-list', 'prev-board-btn', 'current-board-label', 'next-board-btn', 'veto-board-container',
-        'evidence-modal', 'evidence-square-text', 'evidence-input', 'submit-evidence-btn', 'evidence-square-index', 'evidence-image-input',
-        'active-claims-section', 'active-claims-list', 'social-mode-explanation', 'board-grid-container', 'board-col-claims', 'board-col-rare'
+        'evidence-modal', 'evidence-square-text', 'evidence-input', 'submit-evidence-btn', 'evidence-square-index', 'evidence-image-input', 'evidence-image-preview-container',
+        'active-claims-section', 'active-claims-list', 'social-mode-explanation', 'board-grid-container', 'board-col-claims', 'board-col-rare', 'manage-bans-btn',
+        'game-mode-hint', 'toggle-sound-btn'
     ];
 
     ids.forEach(id => {
@@ -35,14 +36,30 @@ export function assignUIElements() {
     });
 }
 
+export function createModal(id, innerHTML) {
+    let modal = document.getElementById(id);
+    if (!modal) {
+        modal = document.createElement('div');
+        modal.id = id;
+        modal.className = 'modal-backdrop bg-black bg-opacity-70';
+        ui.app.appendChild(modal);
+        const key = id.replace(/-(\w)/g, (_, c) => c.toUpperCase());
+        ui[key] = modal;
+    }
+    if (innerHTML !== undefined) {
+        modal.innerHTML = innerHTML;
+    }
+    modal.classList.remove('hidden');
+    return modal;
+}
+
 export function showMessage(title, text) {
-    ui.messageModal.innerHTML = `
+    createModal('message-modal', `
         <div class="modal-content bg-gray-800 text-center">
             <h2 class="text-2xl font-bold text-gray-100 mb-4">${title}</h2>
             <p class="text-lg text-gray-300">${text}</p>
             <button data-action="close" class="mt-6 bg-blue-600 text-white font-bold py-2 px-4 rounded-lg hover:bg-blue-700">OK</button>
-        </div>`;
-    ui.messageModal.classList.remove('hidden');
+        </div>`);
 }
 
 export function showConfirm(title, text) {
@@ -72,24 +89,126 @@ export function showConfirm(title, text) {
 }
 
 export function updateAuthUI(isLoggedIn, currentUser) {
+    if (ui.friendSearchResults) ui.friendSearchResults.innerHTML = '';
+    if (ui.friendSearchInput) ui.friendSearchInput.value = '';
     if (isLoggedIn) {
         ui.userDisplayName.textContent = `${currentUser.displayName}`;
         ui.userInfo.classList.remove('hidden');
+        ui.userInfo.classList.add('flex');
         ui.friendRequestsBtn.classList.remove('hidden');
         ui.gameInvitesBtn.classList.remove('hidden');
         ui.loginRegisterButtons.classList.add('hidden');
     } else {
         ui.userInfo.classList.add('hidden');
+        ui.userInfo.classList.remove('flex');
         ui.friendRequestsBtn.classList.add('hidden');
         ui.gameInvitesBtn.classList.add('hidden');
         ui.loginRegisterButtons.classList.remove('hidden');
     }
 }
 
-export function openAuthModal(isRegister) {
-    ui.authModal.innerHTML = `
+export function resetGameUI() {
+    if (ui.bingoCardContainer) ui.bingoCardContainer.innerHTML = '';
+    if (ui.livePlayersContainer) ui.livePlayersContainer.innerHTML = '';
+    if (ui.activeClaimsList) ui.activeClaimsList.innerHTML = '';
+    if (ui.rarePhrasesContainer) ui.rarePhrasesContainer.innerHTML = '';
+    if (ui.previousDrawsContainer) ui.previousDrawsContainer.innerHTML = '';
+    if (ui.draftBoardContainer) ui.draftBoardContainer.innerHTML = '';
+    if (ui.lobbyPlayersList) ui.lobbyPlayersList.innerHTML = '';
+    if (ui.vetoBoardContainer) ui.vetoBoardContainer.innerHTML = '';
+    if (ui.currentDrawDisplay) ui.currentDrawDisplay.textContent = '--';
+    if (ui.playerScoreDisplay) ui.playerScoreDisplay.textContent = '0';
+    if (ui.manageBansBtn) ui.manageBansBtn.classList.add('hidden');
+    if (ui.drawNextBtn) ui.drawNextBtn.classList.add('hidden');
+    if (ui.gameModeHint) ui.gameModeHint.textContent = '';
+    if (ui.bingoBtn) {
+        ui.bingoBtn.disabled = false;
+        ui.bingoBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+        ui.bingoBtn.textContent = 'BINGO!';
+    }
+    if (ui.evidenceModal) ui.evidenceModal.classList.add('hidden');
+}
+
+export function configureBoardLayout(gameData) {
+    if (!gameData) return;
+    const isClassic = gameData.mode === 'classic';
+    const isSocial = gameData.mode === 'social';
+    const isPhraseVoting = gameData.mode === 'phrase' && gameData.votingEnabled;
+    const isManager = gameData.managers && gameData.managers.includes(state.playerId);
+
+    // Claims column
+    if (isSocial || isPhraseVoting) {
+        ui.boardColClaims?.classList.remove('hidden');
+        ui.boardColClaims?.classList.add('flex');
+        ui.activeClaimsSection?.classList.remove('hidden');
+        ui.activeClaimsSection?.classList.add('flex');
+    } else {
+        ui.boardColClaims?.classList.add('hidden');
+        ui.boardColClaims?.classList.remove('flex');
+        ui.activeClaimsSection?.classList.add('hidden');
+        ui.activeClaimsSection?.classList.remove('flex');
+    }
+
+    // Rare / Caller column
+    if (isSocial) {
+        ui.boardColRare?.classList.add('hidden');
+        ui.boardColRare?.classList.remove('flex');
+        ui.rarePhrasesSection?.classList.add('hidden');
+        ui.rarePhrasesSection?.classList.remove('flex');
+        ui.callerUiSection?.classList.add('hidden');
+        ui.callerUiSection?.classList.remove('flex');
+    } else if (isClassic) {
+        ui.boardColRare?.classList.remove('hidden');
+        ui.boardColRare?.classList.add('flex');
+        ui.rarePhrasesSection?.classList.add('hidden');
+        ui.rarePhrasesSection?.classList.remove('flex');
+        ui.callerUiSection?.classList.remove('hidden');
+        ui.callerUiSection?.classList.add('flex');
+    } else {
+        ui.boardColRare?.classList.remove('hidden');
+        ui.boardColRare?.classList.add('flex');
+        ui.rarePhrasesSection?.classList.remove('hidden');
+        ui.rarePhrasesSection?.classList.add('flex');
+        ui.callerUiSection?.classList.add('hidden');
+        ui.callerUiSection?.classList.remove('flex');
+    }
+
+    // Score display
+    if (ui.scoreDisplayWrapper) {
+        ui.scoreDisplayWrapper.classList.toggle('hidden', isClassic);
+    }
+
+    // Mode-specific in-game hint banner
+    if (ui.gameModeHint) {
+        if (isClassic) {
+            ui.gameModeHint.textContent = isManager
+                ? "Classic Bingo (Host): Click Draw Next to call items. Green-outlined squares on your card can be marked. Complete any 5 in a row (no free center) to call BINGO!"
+                : "Classic Bingo: Wait for the host to draw items. Green-outlined squares can be marked. Complete any 5 in a row (no free center) to call BINGO!";
+        } else if (isPhraseVoting) {
+            ui.gameModeHint.textContent = "Phrase Bingo: Click a square or Ultra Rare bonus (+300 pts) to submit evidence. Other players vote Approve/Deny in Active Claims — complete any 5 in a row (no free center) to call BINGO!";
+        } else if (isSocial) {
+            ui.gameModeHint.textContent = "Prediction Bingo: Click a square to submit proof. The Jury votes Approve/Deny in Active Claims (3 denials lock a square). First to 5 in a row calls BINGO!";
+        } else {
+            ui.gameModeHint.textContent = "Phrase Bingo: Click squares as they happen and claim Ultra Rare bonuses (+300 pts). Complete any 5 in a row (no free center) to call BINGO!";
+        }
+    }
+
+    // Grid columns
+    if (ui.boardGridContainer) {
+        ui.boardGridContainer.className = isPhraseVoting
+            ? "grid grid-cols-1 lg:grid-cols-[220px_200px_1fr_256px] gap-6 h-full"
+            : "grid grid-cols-1 lg:grid-cols-[200px_1fr_256px] gap-6 h-full";
+    }
+}
+
+export function openAuthModal(isRegister, noticeText = null) {
+    const noticeHtml = noticeText
+        ? `<div class="bg-blue-900/50 border border-blue-500 text-blue-200 text-sm rounded-md p-3 mb-4">${noticeText}</div>`
+        : '';
+    createModal('auth-modal', `
         <div class="modal-content bg-gray-800 text-left w-full max-w-sm relative">
             <h2 id="auth-modal-title" class="text-2xl font-bold text-gray-100 mb-4">Login</h2>
+            ${noticeHtml}
             <div class="space-y-4">
                 <input id="auth-display-name" type="text" class="w-full p-3 border border-gray-600 rounded-md bg-gray-700" placeholder="Display Name">
                 <input id="auth-email" type="email" class="w-full p-3 border border-gray-600 rounded-md bg-gray-700" placeholder="Email">
@@ -101,9 +220,11 @@ export function openAuthModal(isRegister) {
                 <span id="auth-toggle-text">Don't have an account?</span>
                 <button data-action="toggle-auth-mode" class="text-blue-400 hover:underline">Register</button>
             </p>
+            <p class="text-xs text-gray-400 mt-2 text-center" id="forgot-password-container">
+                <button data-action="open-reset-password" class="text-blue-400 hover:underline">Forgot my Password</button>
+            </p>
             <button data-action="close" class="absolute top-2 right-2 text-gray-400 hover:text-white text-2xl font-bold">&times;</button>
-        </div>`;
-    ui.authModal.classList.remove('hidden');
+        </div>`);
     setupAuthModal(isRegister);
 }
 
@@ -114,14 +235,40 @@ export function setupAuthModal(isRegister) {
     const authSubmitBtn = document.querySelector('[data-action="submit-auth"]');
     const authToggleText = document.getElementById('auth-toggle-text');
     const authToggleBtn = document.querySelector('[data-action="toggle-auth-mode"]');
+    const forgotPasswordContainer = document.getElementById('forgot-password-container');
     
     authDisplayName.style.display = isRegister ? 'block' : 'none';
     authModalTitle.textContent = isRegister ? 'Register' : 'Login';
     authSubmitBtn.textContent = isRegister ? 'Register' : 'Login';
     authToggleText.textContent = isRegister ? 'Already have an account?' : "Don't have an account?";
     authToggleBtn.textContent = isRegister ? 'Login' : 'Register';
+    
+    if (forgotPasswordContainer) {
+        forgotPasswordContainer.style.display = isRegister ? 'none' : 'block';
+    }
 }
 
+
+export function openResetPasswordModal() {
+    if (ui.authModal) {
+        ui.authModal.classList.add('hidden');
+    }
+    
+    createModal('reset-password-modal', `
+        <div class="modal-content bg-gray-800 text-left w-full max-w-sm relative">
+            <h2 class="text-2xl font-bold text-gray-100 mb-4">Reset Password</h2>
+            <p class="text-gray-400 text-sm mb-4">Enter your email address and we will send you a link to reset your password.</p>
+            <div class="space-y-4">
+                <input id="reset-password-email" type="email" class="w-full p-3 border border-gray-600 rounded-md bg-gray-700" placeholder="Email Address">
+            </div>
+            <p id="reset-password-message" class="text-sm mt-2 h-5"></p>
+            <button data-action="submit-reset-password" class="mt-4 w-full bg-blue-600 text-white font-bold py-2 px-4 rounded-lg hover:bg-blue-700">Send Reset Link</button>
+            <p class="text-xs text-gray-400 mt-4 text-center">
+                <button data-action="back-to-login" class="text-blue-400 hover:underline">&larr; Back to Login</button>
+            </p>
+            <button data-action="close" class="absolute top-2 right-2 text-gray-400 hover:text-white text-2xl font-bold">&times;</button>
+        </div>`);
+}
 
 export function showView(view) {
     const viewIds = ['home-game-view', 'mode-game-view', 'create-game-view', 'link-game-view', 'join-game-view', 'board-game-view', 'draft-game-view', 'lobby-game-view', 'loading-spinner'];
@@ -252,37 +399,149 @@ export function switchLeaderboardMode(mode) {
     }
 }
 
+export function getWinningCells(markedCells) {
+    const winning = new Set();
+    if (!Array.isArray(markedCells) || markedCells.length !== 5) return winning;
+    for (let r = 0; r < 5; r++) {
+        if (markedCells[r] === 'TTTTT') {
+            for (let c = 0; c < 5; c++) winning.add(`${r},${c}`);
+        }
+    }
+    for (let c = 0; c < 5; c++) {
+        if (markedCells.every(row => row && row[c] === 'T')) {
+            for (let r = 0; r < 5; r++) winning.add(`${r},${c}`);
+        }
+    }
+    if (markedCells.every((row, i) => row && row[i] === 'T')) {
+        for (let i = 0; i < 5; i++) winning.add(`${i},${i}`);
+    }
+    if (markedCells.every((row, i) => row && row[4 - i] === 'T')) {
+        for (let i = 0; i < 5; i++) winning.add(`${i},${4 - i}`);
+    }
+    return winning;
+}
+
+function isPlayerOneAway(markedCells) {
+    if (!Array.isArray(markedCells) || markedCells.length !== 5) return false;
+    if (getWinningCells(markedCells).size > 0) return false;
+    for (let r = 0; r < 5; r++) {
+        let count = 0;
+        for (let c = 0; c < 5; c++) if (markedCells[r]?.[c] === 'T') count++;
+        if (count === 4) return true;
+    }
+    for (let c = 0; c < 5; c++) {
+        let count = 0;
+        for (let r = 0; r < 5; r++) if (markedCells[r]?.[c] === 'T') count++;
+        if (count === 4) return true;
+    }
+    let d1 = 0, d2 = 0;
+    for (let i = 0; i < 5; i++) {
+        if (markedCells[i]?.[i] === 'T') d1++;
+        if (markedCells[i]?.[4 - i] === 'T') d2++;
+    }
+    return d1 === 4 || d2 === 4;
+}
+
+export function initSoundToggle() {
+    const muted = localStorage.getItem('bingo_sound_muted') === 'true';
+    if (ui.toggleSoundBtn) {
+        ui.toggleSoundBtn.textContent = muted ? '🔇' : '🔊';
+        ui.toggleSoundBtn.title = muted ? 'Sound muted (click to unmute)' : 'Sound on (click to mute)';
+    }
+}
+
+export function toggleSound() {
+    const currentlyMuted = localStorage.getItem('bingo_sound_muted') === 'true';
+    localStorage.setItem('bingo_sound_muted', (!currentlyMuted).toString());
+    initSoundToggle();
+}
+
+export function celebrateWin() {
+    // Lightweight confetti burst
+    const container = document.createElement('div');
+    container.className = 'confetti-container';
+    const colors = ['#f59e0b', '#3b82f6', '#10b981', '#ec4899', '#a855f7', '#eab308'];
+    for (let i = 0; i < 60; i++) {
+        const piece = document.createElement('div');
+        piece.className = 'confetti-piece';
+        piece.style.left = `${Math.random() * 100}%`;
+        piece.style.backgroundColor = colors[i % colors.length];
+        piece.style.animationDelay = `${Math.random() * 0.6}s`;
+        piece.style.animationDuration = `${2 + Math.random() * 1.5}s`;
+        container.appendChild(piece);
+    }
+    document.body.appendChild(container);
+    setTimeout(() => container.remove(), 4000);
+
+    // Optional celebration chime via Web Audio API
+    if (localStorage.getItem('bingo_sound_muted') === 'true') return;
+    try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const notes = [523.25, 659.25, 783.99, 1046.5];
+        notes.forEach((freq, idx) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.value = freq;
+            const start = ctx.currentTime + idx * 0.11;
+            gain.gain.setValueAtTime(0.15, start);
+            gain.gain.exponentialRampToValueAtTime(0.001, start + 0.35);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(start);
+            osc.stop(start + 0.36);
+        });
+    } catch (_) {}
+}
+
 export function renderWinnerModal(winnerName) {
-    ui.winnerModal.innerHTML = `
-        <div class="modal-content bg-gray-800 text-center">
-            <h2 class="text-4xl font-bold text-amber-500 mb-4">BINGO CALLED!</h2>
-            <p class="text-lg text-gray-300">The player with the highest score wins...</p>
-            <p class="mt-4 text-2xl">The winner is <strong class="text-blue-400">${winnerName}</strong>!</p>
-            <button data-action="play-again" class="mt-6 bg-blue-600 text-white font-bold py-2 px-4 rounded-lg hover:bg-blue-700">Play Again</button>
-        </div>`;
-    ui.winnerModal.classList.remove('hidden');
+    createModal('winner-modal', `
+        <div class="modal-content bg-gray-800 text-center max-w-md w-full border border-amber-500/40">
+            <h2 class="text-4xl font-bold text-amber-500 mb-3">BINGO CALLED!</h2>
+            <p class="mt-2 text-2xl">The winner is <strong class="text-blue-400">${winnerName}</strong>!</p>
+            <p class="text-sm text-gray-400 mt-2">Click Play Again to start a rematch with the same phrase set.</p>
+            <div class="mt-6 flex flex-col sm:flex-row justify-center gap-3">
+                <button data-action="play-again" class="bg-green-600 text-white font-bold py-2.5 px-5 rounded-lg hover:bg-green-700 transition">Play Again (Rematch)</button>
+                <button data-action="winner-go-home" class="bg-gray-600 text-white font-bold py-2.5 px-5 rounded-lg hover:bg-gray-500 transition">Back to Home</button>
+            </div>
+        </div>`);
 }
 
 
 export function renderBingoCard(card, markedCells, onCellClick, gameData = null) {
     ui.bingoCardContainer.innerHTML = "";
+    const winningCells = gameData && gameData.winner ? getWinningCells(markedCells) : new Set();
+
     card.forEach((row, r) => {
         row.forEach((phrase, c) => {
             const cell = document.createElement("div");
             cell.className = "bingo-cell bg-gray-700 text-gray-200";
             
             const isMarked = markedCells[r][c] === 'T';
+            const isWinningCell = winningCells.has(`${r},${c}`);
             let isDisabled = false;
+            let isDrawnClassic = false;
 
             if (gameData && gameData.mode === 'classic' && !isMarked) {
                 if (!gameData.drawnItems || !gameData.drawnItems.includes(phrase)) {
                     isDisabled = true;
                     cell.classList.add('opacity-50', 'cursor-not-allowed');
+                } else {
+                    isDrawnClassic = true;
+                    cell.classList.add('border-2', 'border-emerald-400', 'hover:bg-gray-600');
                 }
             }
 
             if (isMarked) {
-                cell.classList.add('marked', 'bg-blue-500', 'text-white');
+                if (isWinningCell) {
+                    cell.classList.add('marked', 'bg-amber-500', 'text-gray-900', 'font-bold', 'ring-4', 'ring-amber-300', 'winning-cell');
+                } else {
+                    cell.classList.add('marked', 'bg-blue-500', 'text-white');
+                }
+            } else if (!isDisabled && !isDrawnClassic) {
+                cell.classList.add('hover:bg-gray-600');
             }
 
             cell.textContent = phrase;
@@ -291,9 +550,8 @@ export function renderBingoCard(card, markedCells, onCellClick, gameData = null)
             
             cell.addEventListener("click", () => {
                 if (isDisabled) return;
-                cell.innerHTML = `<div class="animate-spin rounded-full h-6 w-6 border-t-2 border-b-2 border-white mx-auto"></div>`;
                 onCellClick(r, c);
-            }, { once: !isDisabled });
+            });
             ui.bingoCardContainer.appendChild(cell);
         });
     });
@@ -303,13 +561,22 @@ export function renderBingoCard(card, markedCells, onCellClick, gameData = null)
 export function renderPlayerProgress(players, currentPlayerId, gameData = null) {
     if(!ui.livePlayersContainer) return;
     ui.livePlayersContainer.innerHTML = '';
+    
+    const isManager = gameData && gameData.managers && gameData.managers.includes(currentPlayerId);
+    if (ui.manageBansBtn) {
+        if (isManager) {
+            ui.manageBansBtn.classList.remove('hidden');
+        } else {
+            ui.manageBansBtn.classList.add('hidden');
+        }
+    }
+
     if (players.length === 0) {
         ui.livePlayersContainer.innerHTML = '<p class="text-gray-500 text-center py-4">Waiting for players...</p>';
         return;
     }
     players.sort((a, b) => (b.score || 0) - (a.score || 0));
     
-    const isManager = gameData && gameData.managers && gameData.managers.includes(currentPlayerId);
 
     const fragment = document.createDocumentFragment();
     players.forEach(player => {
@@ -319,52 +586,117 @@ export function renderPlayerProgress(players, currentPlayerId, gameData = null) 
         const playerCard = document.createElement('div');
         playerCard.className = 'bg-gray-700 p-3 rounded-md';
         const header = document.createElement('div');
-        header.className = 'flex justify-between items-center text-sm mb-2';
+        header.className = 'flex justify-between items-center text-sm mb-2 relative';
         
         const nameContainer = document.createElement('div');
-        nameContainer.className = 'flex items-center space-x-2 truncate';
+        nameContainer.className = 'flex items-center space-x-1.5 truncate';
         const nameEl = document.createElement('p');
         nameEl.className = 'font-bold truncate';
         nameEl.textContent = player.playerName;
         nameContainer.appendChild(nameEl);
 
-        if (gameData && gameData.managers && gameData.managers.includes(player.id)) {
-            const badgeContainer = document.createElement('div');
-            badgeContainer.className = 'flex items-center space-x-1';
-
+        const isThisManager = gameData && gameData.managers && gameData.managers.includes(player.id);
+        if (isThisManager) {
             const badge = document.createElement('span');
-            badge.className = 'bg-blue-600 text-white text-[10px] px-1 rounded';
+            badge.className = 'bg-blue-600 text-white text-[10px] px-1 rounded flex-shrink-0';
             badge.textContent = 'MGR';
-            badgeContainer.appendChild(badge);
-
-            if (isManager && player.id !== gameData.creatorId && player.id !== currentPlayerId) {
-                const demoteBtn = document.createElement('button');
-                demoteBtn.className = 'text-[10px] bg-red-600 hover:bg-red-700 text-white px-2 py-0.5 rounded transition';
-                demoteBtn.textContent = 'Demote';
-                demoteBtn.onclick = () => {
-                    import('./game.js').then(module => module.demoteManager(player.id));
-                };
-                badgeContainer.appendChild(demoteBtn);
-            }
-            nameContainer.appendChild(badgeContainer);
-        } else if (isManager && player.id !== currentPlayerId) {
-            const promoteBtn = document.createElement('button');
-            promoteBtn.className = 'text-[10px] bg-purple-600 hover:bg-purple-700 text-white px-2 py-0.5 rounded transition';
-            promoteBtn.textContent = 'Promote';
-            promoteBtn.onclick = () => {
-                import('./game.js').then(module => module.promoteManager(player.id));
-            };
-            nameContainer.appendChild(promoteBtn);
+            nameContainer.appendChild(badge);
         }
 
-        const scoreEl = document.createElement('p');
-        scoreEl.className = 'text-blue-400 font-mono flex-shrink-0';
-        scoreEl.textContent = player.score || 0;
-        
+        if (!gameData?.winner && isPlayerOneAway(player.markedCells)) {
+            const oneAwayBadge = document.createElement('span');
+            oneAwayBadge.className = 'bg-amber-500 text-gray-900 font-bold text-[10px] px-1.5 py-0.5 rounded animate-pulse flex-shrink-0';
+            oneAwayBadge.textContent = '1 AWAY!';
+            nameContainer.appendChild(oneAwayBadge);
+        }
+
         header.appendChild(nameContainer);
+
+        const rightContainer = document.createElement('div');
+        rightContainer.className = 'flex items-center space-x-2 shrink-0';
+
         if (!gameData || gameData.mode !== 'classic') {
-            header.appendChild(scoreEl);
+            const scoreEl = document.createElement('p');
+            scoreEl.className = 'text-blue-400 font-mono';
+            scoreEl.textContent = player.score || 0;
+            rightContainer.appendChild(scoreEl);
         }
+
+        const menuWrapper = document.createElement('div');
+        menuWrapper.className = 'relative flex items-center';
+
+        const menuBtn = document.createElement('button');
+        menuBtn.className = 'text-gray-400 hover:text-white transition px-1';
+        menuBtn.innerHTML = '&#8942;'; // vertical ellipsis (3 dots)
+
+        const menuDropdown = document.createElement('div');
+        menuDropdown.className = 'hidden player-dropdown absolute right-0 top-6 w-40 bg-gray-800 border border-gray-700 rounded-md shadow-lg z-50 flex flex-col overflow-hidden';
+        
+        const addMenuItem = (text, onClick, isDanger = false) => {
+            const btn = document.createElement('button');
+            btn.className = `text-left px-4 py-2 text-xs font-semibold hover:bg-gray-700 transition ${isDanger ? 'text-red-500 hover:text-red-400' : 'text-gray-200 hover:text-white'}`;
+            btn.textContent = text;
+            btn.onclick = (e) => {
+                e.stopPropagation();
+                menuDropdown.classList.add('hidden');
+                onClick();
+            };
+            menuDropdown.appendChild(btn);
+        };
+
+        if (player.id !== currentPlayerId) {
+            addMenuItem('Send Friend Request', () => {
+                import('./friends.js').then(module => module.sendFriendRequest(player.id));
+            });
+        }
+        
+        addMenuItem('View Profile', () => {
+            import('./profile.js').then(module => module.openProfileModal(player.id));
+        });
+        
+        if (isManager) {
+            if (isThisManager && player.id !== gameData.creatorId && player.id !== currentPlayerId) {
+                addMenuItem('Demote', () => {
+                    import('./game.js').then(module => module.demoteManager(player.id));
+                });
+            } else if (!isThisManager && player.id !== currentPlayerId) {
+                addMenuItem('Promote', () => {
+                    import('./game.js').then(module => module.promoteManager(player.id));
+                });
+            }
+            
+            if (player.id !== currentPlayerId && player.id !== gameData.creatorId) {
+                addMenuItem('Kick', () => {
+                    import('./game.js').then(module => module.kickPlayer(player.id));
+                }, true);
+                
+                addMenuItem('Ban', () => {
+                    import('./ui.js').then(module => module.openBanModal(player.id, player.playerName));
+                }, true);
+            }
+        }
+
+        menuBtn.onclick = (e) => {
+            e.stopPropagation();
+            const isHidden = menuDropdown.classList.contains('hidden');
+            document.querySelectorAll('.player-dropdown').forEach(el => el.classList.add('hidden'));
+            if (isHidden) {
+                menuDropdown.classList.remove('hidden');
+                const closeDropdown = (e2) => {
+                    if (!menuWrapper.contains(e2.target)) {
+                        menuDropdown.classList.add('hidden');
+                        document.removeEventListener('click', closeDropdown);
+                    }
+                };
+                setTimeout(() => document.addEventListener('click', closeDropdown), 0);
+            }
+        };
+
+        menuWrapper.appendChild(menuBtn);
+        menuWrapper.appendChild(menuDropdown);
+        rightContainer.appendChild(menuWrapper);
+        
+        header.appendChild(rightContainer);
         playerCard.appendChild(header);
         const gridsContainer = document.createElement('div');
         gridsContainer.className = 'flex flex-row items-start gap-2';
@@ -621,6 +953,10 @@ export async function renderActiveGamesList(gameIds) {
                                     const claimsFolderRef = ref(storage, `activeGames/${currentGameId}/claims`);
                                     const fileList = await listAll(claimsFolderRef);
                                     const deletePromises = fileList.items.map(fileRef => deleteObject(fileRef));
+                                    for (const prefixRef of fileList.prefixes) {
+                                        const subList = await listAll(prefixRef);
+                                        subList.items.forEach(fileRef => deletePromises.push(deleteObject(fileRef)));
+                                    }
                                     await Promise.all(deletePromises);
                                 } catch (e) {
                                     console.warn("Storage cleanup failed or no files to delete:", e);
@@ -679,13 +1015,12 @@ export function renderFriendRequestsModal(requests) {
         requestsHtml = '<p class="text-gray-500 text-center">No new friend requests.</p>';
     }
 
-    ui.friendRequestsModal.innerHTML = `
+    createModal('friend-requests-modal', `
         <div class="modal-content bg-gray-800 w-full max-w-md text-left relative">
             <h2 class="text-2xl font-bold text-gray-100 mb-4">Friend Requests</h2>
             <div class="space-y-2">${requestsHtml}</div>
             <button data-action="close" class="absolute top-2 right-2 text-gray-400 hover:text-white text-2xl font-bold">&times;</button>
-        </div>`;
-    ui.friendRequestsModal.classList.remove('hidden');
+        </div>`);
 }
 
 export function renderFriendsList(friends) {
@@ -713,6 +1048,32 @@ export function renderFriendsList(friends) {
     ui.friendsList.appendChild(fragment);
 }
 
+export function renderInGameInviteModal(friends, gameId, inGamePlayerIds = []) {
+    let friendsHtml = '<p class="text-gray-500 text-center py-4">You don\'t have any friends added yet. Search for players on the Home page to add friends!</p>';
+    if (friends && friends.length > 0) {
+        friendsHtml = friends.map(friend => {
+            const alreadyIn = inGamePlayerIds.includes(friend.id);
+            const actionHtml = alreadyIn
+                ? `<span class="text-xs text-green-400 font-semibold">In Game</span>`
+                : `<button data-action="send-in-game-invite" data-game-id="${gameId}" data-friend-id="${friend.id}" class="bg-green-600 text-white text-xs font-bold py-1 px-3 rounded hover:bg-green-700 transition">Send Invite</button>`;
+            return `
+                <div class="flex items-center justify-between bg-gray-700 p-2.5 rounded mb-2">
+                    <span class="truncate font-medium">${friend.displayName}</span>
+                    ${actionHtml}
+                </div>
+            `;
+        }).join('');
+    }
+
+    createModal('in-game-invite-modal', `
+        <div class="modal-content bg-gray-800 w-full max-w-md text-left relative">
+            <h2 class="text-2xl font-bold text-gray-100 mb-2">Invite Friends</h2>
+            <p class="text-gray-400 text-sm mb-4">Send a direct invite to join Game <span class="font-mono text-gray-200">${gameId}</span>:</p>
+            <div class="max-h-72 overflow-y-auto space-y-1">${friendsHtml}</div>
+            <button data-action="close" class="absolute top-2 right-2 text-gray-400 hover:text-white text-2xl font-bold">&times;</button>
+        </div>`);
+}
+
 export async function renderInviteModal(friendId, friendName, gameIds) {
     let gamesHtml = '<p class="text-gray-500 text-center">You have no active games to invite them to.</p>';
     
@@ -734,14 +1095,13 @@ export async function renderInviteModal(friendId, friendName, gameIds) {
         }
     }
 
-    ui.inviteModal.innerHTML = `
+    createModal('invite-modal', `
         <div class="modal-content bg-gray-800 w-full max-w-md text-left relative">
             <h2 class="text-2xl font-bold text-gray-100 mb-4">Invite ${friendName}</h2>
             <p class="text-gray-400 mb-4">Choose an active game to invite them to:</p>
             <div class="space-y-2">${gamesHtml}</div>
             <button data-action="close" class="absolute top-2 right-2 text-gray-400 hover:text-white text-2xl font-bold">&times;</button>
-        </div>`;
-    ui.inviteModal.classList.remove('hidden');
+        </div>`);
 }
 
 export function updateGameInviteCount(count) {
@@ -768,13 +1128,12 @@ export function renderGameInvitesModal(invites) {
         invitesHtml = '<p class="text-gray-500 text-center">No new game invites.</p>';
     }
 
-    ui.gameInvitesModal.innerHTML = `
+    createModal('game-invites-modal', `
         <div class="modal-content bg-gray-800 w-full max-w-md text-left relative">
             <h2 class="text-2xl font-bold text-gray-100 mb-4">Game Invites</h2>
             <div class="space-y-2">${invitesHtml}</div>
             <button data-action="close" class="absolute top-2 right-2 text-gray-400 hover:text-white text-2xl font-bold">&times;</button>
-        </div>`;
-    ui.gameInvitesModal.classList.remove('hidden');
+        </div>`);
 }
 
 export function renderGameInvitesList(invites) {
@@ -839,4 +1198,200 @@ export function renderCallerUI(gameData, currentPlayerId) {
     } else {
         ui.drawNextBtn.classList.add('hidden');
     }
+}
+
+export function openBanModal(targetPlayerId, targetPlayerName, existingBan = null) {
+    const modalHtml = `
+        <div class="modal-content bg-gray-900 w-full max-w-md text-left relative border border-gray-700 shadow-2xl overflow-hidden p-6 rounded-lg mx-auto mt-20">
+            <button data-action="close" class="absolute top-4 right-4 text-gray-400 hover:text-white text-2xl font-bold z-10 transition">&times;</button>
+            
+            <div class="relative z-10">
+                <h2 class="text-2xl font-bold text-red-500 mb-2">Ban Player</h2>
+                <p class="text-gray-300 mb-6 text-sm">You are about to ban <span class="font-bold text-white">${targetPlayerName}</span>. Please provide the ban details below.</p>
+                
+                <div class="mb-4">
+                    <label class="block text-gray-400 text-xs font-bold mb-2">REASON FOR BAN</label>
+                    <textarea id="ban-reason" class="w-full bg-gray-800 text-white border border-gray-700 rounded p-3 focus:outline-none focus:border-red-500 h-24 resize-none transition" placeholder="Enter reason (optional)"></textarea>
+                </div>
+                
+                <div class="mb-6">
+                    <label class="flex items-center space-x-3 cursor-pointer group">
+                        <input type="checkbox" id="ban-delete-data" class="w-5 h-5 accent-red-500 bg-gray-800 border-gray-700 rounded cursor-pointer">
+                        <span class="text-gray-300 text-sm font-semibold group-hover:text-white transition">Delete all player data</span>
+                    </label>
+                </div>
+
+                <div class="mb-8">
+                    <label class="block text-gray-400 text-xs font-bold mb-3">BAN DURATION</label>
+                    <div class="flex gap-6 mb-4">
+                        <label class="flex items-center space-x-2 cursor-pointer group">
+                            <input type="radio" name="ban-duration-type" value="temporary" class="accent-red-500 w-4 h-4 cursor-pointer" checked>
+                            <span class="text-gray-300 text-sm group-hover:text-white transition">Temporary</span>
+                        </label>
+                        <label class="flex items-center space-x-2 cursor-pointer group">
+                            <input type="radio" name="ban-duration-type" value="permanent" class="accent-red-500 w-4 h-4 cursor-pointer">
+                            <span class="text-gray-300 text-sm group-hover:text-white transition">Permanent</span>
+                        </label>
+                    </div>
+                    
+                    <div id="ban-duration-input-container" class="flex items-center space-x-3 transition-opacity duration-200">
+                        <input type="number" id="ban-duration-amount" class="w-24 bg-gray-800 text-white border border-gray-700 rounded p-2 focus:outline-none focus:border-red-500 transition [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none" min="1" value="1">
+                        <select id="ban-duration-unit" class="bg-gray-800 text-white border border-gray-700 rounded p-2 focus:outline-none focus:border-red-500 transition flex-1">
+                            <option value="hours">Hours</option>
+                            <option value="days" selected>Days</option>
+                            <option value="weeks">Weeks</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="flex justify-end space-x-3 mt-4">
+                    <button data-action="close" class="bg-gray-700 hover:bg-gray-600 text-white px-5 py-2 rounded transition text-sm font-bold">Cancel</button>
+                    <button id="ban-confirm-btn" class="bg-red-600 hover:bg-red-700 text-white px-6 py-2 rounded transition text-sm font-bold shadow-lg">Confirm Ban</button>
+                </div>
+            </div>
+        </div>    `;
+
+    const modal = createModal('ban-modal', modalHtml);
+
+    const radioTemp = modal.querySelector('input[value="temporary"]');
+    const radioPerm = modal.querySelector('input[value="permanent"]');
+    const durationInputContainer = modal.querySelector('#ban-duration-input-container');
+    const confirmBtn = modal.querySelector('#ban-confirm-btn');
+
+    const toggleDurationInput = () => {
+        if (radioPerm.checked) {
+            durationInputContainer.classList.add('opacity-50', 'pointer-events-none');
+        } else {
+            durationInputContainer.classList.remove('opacity-50', 'pointer-events-none');
+        }
+    };
+
+    radioTemp.addEventListener('change', toggleDurationInput);
+    radioPerm.addEventListener('change', toggleDurationInput);
+    
+    // Support existingBan prepopulation
+    if (existingBan) {
+        modal.querySelector('#ban-reason').value = existingBan.reason || '';
+        // Uncheck delete data so we don't delete again
+        modal.querySelector('#ban-delete-data').checked = false;
+        
+        if (!existingBan.isPermanent) {
+            radioTemp.checked = true;
+            toggleDurationInput();
+            modal.querySelector('#ban-duration-amount').value = '1';
+            modal.querySelector('#ban-duration-unit').value = 'days';
+        }
+    }
+
+    confirmBtn.onclick = () => {
+        const reason = modal.querySelector('#ban-reason').value.trim();
+        const deleteData = modal.querySelector('#ban-delete-data').checked;
+        const isPermanent = radioPerm.checked;
+        
+        let expiresAt = null;
+        if (!isPermanent) {
+            const amount = parseInt(modal.querySelector('#ban-duration-amount').value, 10) || 1;
+            const unit = modal.querySelector('#ban-duration-unit').value;
+            let multiplier = 24 * 60 * 60 * 1000; // default days
+            if (unit === 'hours') multiplier = 60 * 60 * 1000;
+            if (unit === 'weeks') multiplier = 7 * 24 * 60 * 60 * 1000;
+            expiresAt = Date.now() + (amount * multiplier);
+        }
+        
+        import('./game.js').then(module => {
+            module.banPlayer(targetPlayerId, { reason, isPermanent, expiresAt, deleteData });
+        });
+        
+        modal.classList.add('hidden');
+    };
+}
+
+export function openManageBansModal() {
+    const { currentGameData } = state;
+    if (!currentGameData || !currentGameData.managers || !currentGameData.managers.includes(state.playerId)) return;
+    
+    const bannedPlayers = currentGameData.bannedPlayers || {};
+    const banKeys = Object.keys(bannedPlayers);
+    
+    const modalHtml = `
+        <div class="modal-content bg-gray-900 w-full max-w-lg text-left relative border border-gray-700 shadow-2xl overflow-hidden p-6 rounded-lg mx-auto mt-20">
+            <button data-action="close" class="absolute top-4 right-4 text-gray-400 hover:text-white text-2xl font-bold z-10 transition">&times;</button>
+            <h2 class="text-2xl font-bold text-red-500 mb-4">Manage Bans</h2>
+            <div id="manage-bans-list" class="max-h-96 overflow-y-auto pr-2"></div>
+            <div class="mt-6 flex justify-end">
+                <button data-action="close" class="bg-gray-700 hover:bg-gray-600 text-white px-5 py-2 rounded transition text-sm font-bold">Close</button>
+            </div>
+        </div>
+    `;
+
+    const modal = createModal('manage-bans-modal', modalHtml);
+    const listContainer = modal.querySelector('#manage-bans-list');
+
+    if (banKeys.length === 0) {
+        listContainer.innerHTML = '<p class="text-gray-500 text-center py-4">No players are currently banned.</p>';
+        return;
+    }
+
+    banKeys.forEach(id => {
+        const banInfo = bannedPlayers[id];
+        let expireText = banInfo.isPermanent ? "Permanent" : "Unknown";
+        if (!banInfo.isPermanent && banInfo.expiresAt) {
+            const expiry = banInfo.expiresAt.toDate ? banInfo.expiresAt.toDate() : new Date(banInfo.expiresAt);
+            expireText = `Expires: ${expiry.toLocaleString()}`;
+        }
+
+        const normalizedBan = {
+            reason: banInfo.reason || '',
+            isPermanent: banInfo.isPermanent,
+            expiresAt: banInfo.expiresAt ? (banInfo.expiresAt.toDate ? banInfo.expiresAt.toDate().getTime() : banInfo.expiresAt) : null
+        };
+
+        const row = document.createElement('div');
+        row.className = 'bg-gray-800 border border-gray-700 p-3 rounded-md mb-2 flex justify-between items-center';
+
+        const infoDiv = document.createElement('div');
+        infoDiv.className = 'overflow-hidden';
+
+        const idP = document.createElement('p');
+        idP.className = 'text-sm font-bold text-white truncate w-full';
+        idP.title = id;
+        idP.textContent = `Player ID: ${id}`;
+
+        const reasonP = document.createElement('p');
+        reasonP.className = 'text-xs text-gray-400 mt-1 truncate';
+        reasonP.textContent = `Reason: ${banInfo.reason || 'None'}`;
+
+        const expireP = document.createElement('p');
+        expireP.className = 'text-xs text-red-400 mt-1';
+        expireP.textContent = expireText;
+
+        infoDiv.appendChild(idP);
+        infoDiv.appendChild(reasonP);
+        infoDiv.appendChild(expireP);
+
+        const actionsDiv = document.createElement('div');
+        actionsDiv.className = 'flex flex-col gap-2 ml-4';
+
+        const editBtn = document.createElement('button');
+        editBtn.className = 'bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold py-1 px-3 rounded transition';
+        editBtn.textContent = 'Edit';
+        editBtn.onclick = () => {
+            modal.classList.add('hidden');
+            openBanModal(id, 'Player (Update)', normalizedBan);
+        };
+
+        const liftBtn = document.createElement('button');
+        liftBtn.className = 'bg-gray-600 hover:bg-gray-500 text-white text-xs font-bold py-1 px-3 rounded transition';
+        liftBtn.textContent = 'Lift Ban';
+        liftBtn.onclick = () => {
+            import('./game.js').then(m => m.unbanPlayer(id));
+        };
+
+        actionsDiv.appendChild(editBtn);
+        actionsDiv.appendChild(liftBtn);
+
+        row.appendChild(infoDiv);
+        row.appendChild(actionsDiv);
+        listContainer.appendChild(row);
+    });
 }

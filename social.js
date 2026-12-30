@@ -1,7 +1,7 @@
 import { db } from './firebase.js';
-import { doc, updateDoc, getDocs, collection, onSnapshot, query, where, runTransaction } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-import { ui, showMessage, showView } from './ui.js';
-import { state } from './script.js';
+import { doc, getDoc, updateDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+import { ui, showMessage, showView, configureBoardLayout, getWinningCells } from './ui.js';
+import { state } from './stateManager.js';
 
 let viewingBoardIndex = 0;
 let readyPlayersForReview = [];
@@ -21,28 +21,12 @@ export function initSocialGameFlow(gameData, playerData) {
             renderDraftBoard();
         }
     } else if (gameData.phase === 'active') {
+        if (!playerData || !playerData.customBoard) {
+            renderDraftBoard();
+            return;
+        }
+        configureBoardLayout(gameData);
         showView('board');
-        
-        if (ui.boardColClaims) {
-            ui.boardColClaims.classList.remove('hidden');
-            ui.boardColClaims.classList.add('flex');
-        }
-        ui.activeClaimsSection.classList.remove('hidden');
-        
-        if (gameData.mode === 'phrase' && gameData.votingEnabled) {
-            if (ui.boardColRare) ui.boardColRare.classList.remove('hidden');
-            if (ui.rarePhrasesSection) {
-                ui.rarePhrasesSection.classList.remove('hidden');
-                ui.rarePhrasesSection.classList.add('flex');
-            }
-        } else {
-            if (ui.boardColRare) ui.boardColRare.classList.add('hidden');
-            if (ui.rarePhrasesSection) {
-                ui.rarePhrasesSection.classList.add('hidden');
-                ui.rarePhrasesSection.classList.remove('flex');
-            }
-        }
-        
         renderSocialBoard(playerData);
         import('./jury.js').then(j => j.listenForClaims());
     }
@@ -184,12 +168,9 @@ export function handleNextBoard() {
 export async function submitVeto(targetPlayerId, squareIndex) {
     try {
         const pRef = doc(db, `activeGames/${state.gameId}/players`, targetPlayerId);
-        const pDoc = await getDocs(collection(db, `activeGames/${state.gameId}/players`)); 
-        // need target doc
-        let targetDocData;
-        pDoc.forEach(d => { if(d.id === targetPlayerId) targetDocData = d.data(); });
-
-        if (!targetDocData) return;
+        const pSnap = await getDoc(pRef);
+        if (!pSnap.exists()) return;
+        const targetDocData = pSnap.data();
 
         const updatedBoard = [...targetDocData.customBoard];
         updatedBoard[squareIndex].vetoCount = (updatedBoard[squareIndex].vetoCount || 0) + 1;
@@ -218,9 +199,8 @@ export async function forceStartGame() {
 }
 
 async function kickPlayer(playerId) {
-    // Basic kick logic (in reality might need cloud function to fully clean up)
-    // Here we could set a kicked flag
-    showMessage("Not Implemented", "Kick player logic placeholder.");
+    const gameModule = await import('./game.js');
+    await gameModule.kickPlayer(playerId);
 }
 
 export function renderDraftBoard(existingBoard = null) {
@@ -351,16 +331,19 @@ export async function submitDraftBoard() {
 }
 
 export function renderSocialBoard(playerData) {
-    if (!playerData.customBoard) return;
+    if (!playerData || !playerData.customBoard) return;
     
     ui.bingoCardContainer.innerHTML = "";
+    const winningCells = state.currentGameData?.winner ? getWinningCells(playerData.markedCells) : new Set();
     
     playerData.customBoard.forEach((sq, idx) => {
         const cell = document.createElement("div");
-        cell.className = "bingo-cell bg-gray-700 text-gray-200 text-xs sm:text-sm p-1";
+        const row = Math.floor(idx / 5);
+        const col = idx % 5;
+        const isWinningCell = winningCells.has(`${row},${col}`);
         
-        let bgColor = "bg-gray-700";
-        if (sq.state === 'claimed') bgColor = "bg-green-600 text-white";
+        let bgColor = "bg-gray-700 text-gray-200";
+        if (sq.state === 'claimed') bgColor = isWinningCell ? "bg-amber-500 text-gray-900 font-bold ring-4 ring-amber-300 winning-cell" : "bg-green-600 text-white";
         if (sq.state === 'pending_claim') bgColor = "bg-yellow-600 text-white";
         if (sq.state === 'denied') bgColor = "bg-red-900 text-white opacity-80";
         if (sq.state === 'locked_failed') bgColor = "bg-black text-gray-500 line-through opacity-50 cursor-not-allowed";
@@ -369,6 +352,10 @@ export function renderSocialBoard(playerData) {
         cell.textContent = sq.text;
         
         cell.onclick = () => {
+            if (state.currentGameData?.winner) {
+                showMessage("Game Over", "This game has already ended.");
+                return;
+            }
             if (sq.state === 'draft' || sq.state === 'denied') {
                 import('./jury.js').then(j => j.openEvidenceModal(idx));
             } else if (sq.state === 'locked_failed') {
