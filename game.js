@@ -1,8 +1,15 @@
 import { doc, getDoc, setDoc, addDoc, collection, serverTimestamp, onSnapshot, updateDoc, runTransaction, query, orderBy, limit, arrayUnion, arrayRemove, getDocs, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 import { ref, listAll, deleteObject } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-storage.js";
-import { db, storage } from './firebase.js';
-import { ui, showMessage, showView, renderBingoCard, renderPlayerProgress, renderRarePhrases, renderActiveGamesList, renderWinnerModal, renderCallerUI } from './ui.js';
-import { state } from './script.js';
+import { httpsCallable } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js";
+import { db, storage, functions } from './firebase.js';
+import { ui, showMessage, showView, openAuthModal, configureBoardLayout, resetGameUI, renderBingoCard, renderPlayerProgress, renderRarePhrases, renderActiveGamesList, renderWinnerModal, renderCallerUI, celebrateWin } from './ui.js';
+import { state, registerListener, clearListener, clearGameListeners, navigate } from './stateManager.js';
+import { renderActiveClaims } from './jury.js';
+
+let pendingCellToggles = [];
+let isFlushingToggles = false;
+let localCardCache = null;
+let localMarkedCache = null;
 
 export function getPhrasesFromInput() {
     if (!ui.phrasesInput) return [];
@@ -39,6 +46,12 @@ export function updatePhraseCount() {
 }
 
 export async function createNewGame() {
+    if (!state.currentUser) {
+        state.isRegisterMode = false;
+        openAuthModal(false, "You must be logged in to create a game.");
+        return;
+    }
+
     const isClassic = state.gameMode === 'classic';
     const isSocial = state.gameMode === 'social';
 
@@ -126,6 +139,15 @@ export function copyGameId() {
 }
 
 export async function joinGame(pName, pId) {
+    clearGameListeners();
+    resetGameUI();
+    pendingCellToggles = [];
+    isFlushingToggles = false;
+    localCardCache = null;
+    localMarkedCache = null;
+    state.activeClaims = [];
+    state.currentPlayers = [];
+    state.currentGameData = null;
     state.playerId = pId;
     showView('loading');
     
@@ -140,7 +162,7 @@ export async function joinGame(pName, pId) {
             if (!gameDoc.exists()) {
                 state.gameId = null;
                 window.history.pushState({}, '', window.location.pathname);
-                showView('home'); 
+                navigate('home');
                 showMessage("Game Not Found", "The game link is broken or doesn't exist.");
                 return;
             }
@@ -148,6 +170,49 @@ export async function joinGame(pName, pId) {
 
         const gameData = gameDoc.data();
         state.currentGameData = gameData; // Ensure we store it
+
+        // Check if the player is banned
+        if (gameData.bannedPlayers && gameData.bannedPlayers[state.playerId]) {
+            const banInfo = gameData.bannedPlayers[state.playerId];
+            let isBanActive = true;
+            
+            if (!banInfo.isPermanent && banInfo.expiresAt) {
+                // Support both Firestore Timestamps and raw ms timestamps
+                const expiryDate = banInfo.expiresAt.toDate ? banInfo.expiresAt.toDate() : new Date(banInfo.expiresAt);
+                if (new Date() > expiryDate) {
+                    isBanActive = false; // Ban expired
+                }
+            }
+            
+            if (isBanActive) {
+                let msg = banInfo.isPermanent 
+                    ? "You have been permanently banned from this game."
+                    : "You have been banned from this game.";
+                
+                if (banInfo.reason) {
+                    msg += `<br><br><span class="text-sm font-semibold text-gray-400">Reason:</span><br><span class="text-base text-gray-200">${banInfo.reason}</span>`;
+                }
+                
+                if (!banInfo.isPermanent && banInfo.expiresAt) {
+                    const expiryDate = banInfo.expiresAt.toDate ? banInfo.expiresAt.toDate() : new Date(banInfo.expiresAt);
+                    msg += `<br><br><span class="text-sm font-semibold text-gray-400">Expires:</span><br><span class="text-base text-gray-200">${expiryDate.toLocaleString()}</span>`;
+                }
+                
+                showMessage("Access Denied", msg);
+                
+                if (state.currentUser) {
+                    const userDocRef = doc(db, "users", state.currentUser.uid);
+                    await updateDoc(userDocRef, {
+                        activeGames: arrayRemove(state.gameId)
+                    });
+                }
+                
+                state.gameId = null;
+                window.history.pushState({}, '', window.location.pathname);
+                navigate('home');
+                return;
+            }
+        }
 
         // Check if the game is already over
         if (gameData.winner) {
@@ -164,10 +229,11 @@ export async function joinGame(pName, pId) {
             // Go back to the home screen
             state.gameId = null;
             window.history.pushState({}, '', window.location.pathname);
-            showView('home');
+            navigate('home');
             return; // Stop the join process
         }
 
+        configureBoardLayout(gameData);
         listenForGameUpdates(state.gameId);
         listenForPlayerUpdates(state.gameId);
         
@@ -199,8 +265,9 @@ export async function joinGame(pName, pId) {
                     ui.boardGridContainer.className = "grid grid-cols-1 lg:grid-cols-[220px_200px_1fr_256px] gap-8 h-full";
                     import('./social.js').then(s => s.initSocialGameFlow(gameData, playerDoc.data()));
                 } else {
-                    ui.boardGridContainer.className = "grid grid-cols-1 lg:grid-cols-[200px_1fr_256px] gap-8 h-full";
-                    renderBingoCard(JSON.parse(playerDoc.data().card), playerDoc.data().markedCells, toggleCell, gameData);
+                    localCardCache = JSON.parse(playerDoc.data().card);
+                    localMarkedCache = playerDoc.data().markedCells;
+                    renderBingoCard(localCardCache, localMarkedCache, toggleCell, gameData);
                     showView('board');
                 }
             } else {
@@ -230,7 +297,6 @@ export async function joinGame(pName, pId) {
                     };
                     await setDoc(playerRef, newPlayerData);
                     
-                    ui.boardGridContainer.className = "grid grid-cols-1 lg:grid-cols-[220px_200px_1fr_256px] gap-8 h-full";
                     import('./social.js').then(s => s.initSocialGameFlow(gameData, newPlayerData));
                 } else {
                     await setDoc(playerRef, {
@@ -239,7 +305,8 @@ export async function joinGame(pName, pId) {
                         markedCells: initialMarkedCells,
                         score: 0
                     });
-                    ui.boardGridContainer.className = "grid grid-cols-1 lg:grid-cols-[200px_1fr_256px] gap-8 h-full";
+                    localCardCache = newCard;
+                    localMarkedCache = initialMarkedCells;
                     renderBingoCard(newCard, initialMarkedCells, toggleCell, gameData);
                     showView('board');
                 }
@@ -251,11 +318,11 @@ export async function joinGame(pName, pId) {
             await updateDoc(userDocRef, { activeGames: arrayUnion(state.gameId) });
         }
         
-    } catch (error) {
+        } catch (error) {
         console.error("Error joining game:", error);
         state.gameId = null;
         window.history.pushState({}, '', window.location.pathname);
-        showView('home');
+        navigate('home');
     }
 }
 
@@ -285,63 +352,200 @@ export function calculateScore(markedCells) {
 }
 
 export async function toggleCell(row, col) {
+    if (!state.gameId || !state.playerId) return;
+    if (state.currentGameData && state.currentGameData.winner) {
+        showMessage("Game Over", "This game has already ended.");
+        return;
+    }
+
+    // Queue this toggle so rapid clicks never collide or get dropped
+    const existingIdx = pendingCellToggles.findIndex(t => t.row === row && t.col === col);
+    if (existingIdx !== -1) {
+        // Clicking the same cell twice before flush cancels out
+        pendingCellToggles.splice(existingIdx, 1);
+    } else {
+        pendingCellToggles.push({ row, col });
+    }
+
+    // Optimistic local cache update so rapid clicks reflect immediately
+    if (localMarkedCache && localCardCache) {
+        const updated = [...localMarkedCache];
+        const rowArr = updated[row].split('');
+        rowArr[col] = rowArr[col] === 'T' ? 'F' : 'T';
+        updated[row] = rowArr.join('');
+        localMarkedCache = updated;
+        renderBingoCard(localCardCache, localMarkedCache, toggleCell, state.currentGameData);
+    }
+
+    if (isFlushingToggles) return;
+    isFlushingToggles = true;
+    const activeGameId = state.gameId;
+
     try {
-        const playerRef = doc(db, `activeGames/${state.gameId}/players`, state.playerId);
-        const gameRef = doc(db, "activeGames", state.gameId);
-        
-        await runTransaction(db, async (transaction) => {
-            const playerDoc = await transaction.get(playerRef);
-            const gameDoc = await transaction.get(gameRef);
-            if (!playerDoc.exists()) throw "Player not found";
-            if (!gameDoc.exists()) throw "Game not found";
+        while (pendingCellToggles.length > 0 && state.gameId === activeGameId) {
+            const batch = pendingCellToggles.splice(0, pendingCellToggles.length);
+            const playerRef = doc(db, `activeGames/${activeGameId}/players`, state.playerId);
+            const gameRef = doc(db, "activeGames", activeGameId);
 
-            const gameData = gameDoc.data();
-            const card = JSON.parse(playerDoc.data().card);
-            const phrase = card[row][col];
+            await runTransaction(db, async (transaction) => {
+                const playerDoc = await transaction.get(playerRef);
+                const gameDoc = await transaction.get(gameRef);
+                if (!gameDoc.exists()) throw { title: "Game Over", message: "This game has already ended." };
+                const gameData = gameDoc.data();
+                if (gameData.winner) throw { title: "Game Over", message: "This game has already ended." };
+                if (!playerDoc.exists()) throw { title: "Error", message: "You are no longer in this game." };
 
-            const oldMarkedCells = playerDoc.data().markedCells;
-            const isCurrentlyMarked = oldMarkedCells[row][col] === 'T';
-            
-            if (gameData.mode === 'classic' && !isCurrentlyMarked) {
-                if (!gameData.drawnItems || !gameData.drawnItems.includes(phrase)) {
-                    throw "Tile has not been drawn yet!";
+                const card = JSON.parse(playerDoc.data().card);
+                const oldMarkedCells = playerDoc.data().markedCells;
+                let markedCells = [...oldMarkedCells];
+
+                for (const { row: r, col: c } of batch) {
+                    const phrase = card[r][c];
+                    const isCurrentlyMarked = markedCells[r][c] === 'T';
+                    if (gameData.mode === 'classic' && !isCurrentlyMarked) {
+                        if (!gameData.drawnItems || !gameData.drawnItems.includes(phrase)) {
+                            throw { title: "Invalid Move", message: "Tile has not been drawn yet!" };
+                        }
+                    }
+                    const rowArr = markedCells[r].split('');
+                    rowArr[c] = isCurrentlyMarked ? 'F' : 'T';
+                    markedCells[r] = rowArr.join('');
                 }
-            }
 
-            const oldBoardScore = calculateScore(oldMarkedCells);
+                const oldBoardScore = calculateScore(oldMarkedCells);
+                const newBoardScore = calculateScore(markedCells);
+                const scoreDelta = newBoardScore - oldBoardScore;
+                const currentTotalScore = playerDoc.data().score || 0;
 
-            let markedCells = [...oldMarkedCells];
-            const rowArr = markedCells[row].split('');
-            rowArr[col] = isCurrentlyMarked ? 'F' : 'T';
-            markedCells[row] = rowArr.join('');
-
-            const newBoardScore = calculateScore(markedCells);
-            const scoreDelta = newBoardScore - oldBoardScore;
-            
-            const currentTotalScore = playerDoc.data().score || 0;
-            transaction.update(playerRef, { 
-                markedCells, 
-                score: currentTotalScore + scoreDelta 
+                transaction.update(playerRef, {
+                    markedCells,
+                    score: currentTotalScore + scoreDelta
+                });
             });
-        });
-
+        }
     } catch (error) {
         console.error("Error updating cell:", error);
-        if (typeof error === 'string') {
+        pendingCellToggles = [];
+        if (error && error.title && error.message) {
+            showMessage(error.title, error.message);
+        } else if (typeof error === 'string') {
             showMessage("Invalid Move", error);
         } else {
             showMessage("Sync Error", "Could not save your last move.");
         }
-        
-        // Revert cell back from loading state by re-rendering
-        if (state.playerId && state.gameId) {
-            const playerRef = doc(db, `activeGames/${state.gameId}/players`, state.playerId);
+
+        // Resync from server state
+        if (state.playerId && state.gameId === activeGameId) {
+            const playerRef = doc(db, `activeGames/${activeGameId}/players`, state.playerId);
             getDoc(playerRef).then(pDoc => {
-                if (pDoc.exists()) {
-                    renderBingoCard(JSON.parse(pDoc.data().card), pDoc.data().markedCells, toggleCell, state.currentGameData);
+                if (pDoc.exists() && pDoc.data().card) {
+                    localCardCache = JSON.parse(pDoc.data().card);
+                    localMarkedCache = pDoc.data().markedCells;
+                    renderBingoCard(localCardCache, localMarkedCache, toggleCell, state.currentGameData);
                 }
-            });
+            }).catch(() => {});
         }
+    } finally {
+        isFlushingToggles = false;
+    }
+}
+
+export async function playAgainRematch() {
+    const oldGameId = state.lastCompletedGameId || state.gameId;
+    const oldGameData = state.lastCompletedGameData || state.currentGameData;
+
+    if (!oldGameId || !oldGameData || !state.currentUser) {
+        ui.winnerModal?.classList.add('hidden');
+        navigate('home');
+        return;
+    }
+
+    const playAgainBtn = document.querySelector('[data-action="play-again"]');
+    if (playAgainBtn) {
+        playAgainBtn.disabled = true;
+        playAgainBtn.textContent = 'Starting rematch...';
+    }
+
+    try {
+        // Wait briefly for claimBingo backend to finish archiving to pastGames if clicked immediately
+        const pastGameRef = doc(db, "pastGames", oldGameId);
+        let pastSnap = await getDoc(pastGameRef);
+        for (let attempt = 0; attempt < 6 && !pastSnap.exists(); attempt++) {
+            await new Promise(r => setTimeout(r, 500));
+            pastSnap = await getDoc(pastGameRef);
+        }
+
+        // Check if another player already created the rematch
+        if (pastSnap.exists() && pastSnap.data().rematchGameId) {
+            const rematchId = pastSnap.data().rematchGameId;
+            ui.winnerModal?.classList.add('hidden');
+            state.gameId = rematchId;
+            const newUrl = `${window.location.origin}${window.location.pathname}?game=${rematchId}`;
+            window.history.pushState({ path: newUrl }, '', newUrl);
+            await joinGame(state.currentUser.displayName, state.currentUser.uid);
+            return;
+        }
+
+        // Build fresh rematch game with the same mode & phrase set
+        const mode = oldGameData.mode || 'phrase';
+        const rematchData = {
+            creatorId: oldGameData.creatorId || state.currentUser.uid,
+            createdAt: serverTimestamp(),
+            mode,
+            winner: null,
+            managers: (oldGameData.managers && oldGameData.managers.length > 0)
+                ? oldGameData.managers
+                : [state.currentUser.uid]
+        };
+
+        if (mode === 'social') {
+            rematchData.phase = 'drafting';
+        } else {
+            const phrases = oldGameData.allPhrases || [];
+            rematchData.allPhrases = phrases;
+            if (mode === 'classic') {
+                rematchData.rarePhrases = [];
+                rematchData.remainingItems = [...phrases].sort(() => 0.5 - Math.random());
+                rematchData.drawnItems = [];
+            } else {
+                rematchData.rarePhrases = (oldGameData.rarePhrases || []).map(rp => ({
+                    text: rp.text,
+                    claimedBy: null,
+                    claimedByName: null
+                }));
+                rematchData.votingEnabled = oldGameData.votingEnabled !== false;
+                rematchData.phase = 'active';
+            }
+        }
+
+        const newGameRef = doc(collection(db, "activeGames"));
+        let targetRematchId = newGameRef.id;
+
+        if (pastSnap.exists()) {
+            // Coordinate via transaction on pastGames so two players clicking Play Again land in the same room
+            targetRematchId = await runTransaction(db, async (transaction) => {
+                const freshPast = await transaction.get(pastGameRef);
+                if (freshPast.exists() && freshPast.data().rematchGameId) {
+                    return freshPast.data().rematchGameId;
+                }
+                transaction.set(newGameRef, rematchData);
+                transaction.update(pastGameRef, { rematchGameId: newGameRef.id });
+                return newGameRef.id;
+            });
+        } else {
+            await setDoc(newGameRef, rematchData);
+        }
+
+        ui.winnerModal?.classList.add('hidden');
+        state.gameId = targetRematchId;
+        const newUrl = `${window.location.origin}${window.location.pathname}?game=${targetRematchId}`;
+        window.history.pushState({ path: newUrl }, '', newUrl);
+        await joinGame(state.currentUser.displayName, state.currentUser.uid);
+    } catch (error) {
+        console.error("Error creating rematch:", error);
+        ui.winnerModal?.classList.add('hidden');
+        showMessage("Rematch Error", "Could not start a rematch automatically. Returning Home.");
+        navigate('home');
     }
 }
 
@@ -388,39 +592,26 @@ export async function checkBingo() {
         }
     }
     
-        if (hasBingo) {
-        const playerRefForBonus = doc(db, `activeGames/${state.gameId}/players`, state.playerId);
-        await runTransaction(db, async (transaction) => {
-            const freshPlayerDoc = await transaction.get(playerRefForBonus);
-            const currentScore = freshPlayerDoc.data().score || 0;
-            transaction.update(playerRefForBonus, { score: currentScore + 1000 });
-        });
-        
-        const allPlayersSnapshot = await getDocs(collection(db, `activeGames/${state.gameId}/players`));
-        let highestScore = -1;
-        let winner = { name: "No one", id: null };
-
-        allPlayersSnapshot.forEach(docSnap => {
-            const pData = docSnap.data();
-            if ((pData.score || 0) > highestScore) {
-                highestScore = pData.score;
-                winner.name = pData.playerName;
-                winner.id = docSnap.id;
+    if (hasBingo) {
+        // ===================================
+        // NEW SECURE BACKEND CALL
+        // ===================================
+        try {
+            if (ui.bingoBtn) ui.bingoBtn.textContent = "Verifying...";
+            
+            const claimBingo = httpsCallable(functions, 'claimBingo');
+            await claimBingo({ gameId: state.gameId });
+            
+            // Note: The UI will automatically update via the onSnapshot listener 
+            // when the backend sets the winner!
+        } catch (error) {
+            console.error("Backend error declaring winner:", error);
+            showMessage("Error", "Could not record your Bingo securely.");
+            if (ui.bingoBtn) {
+                ui.bingoBtn.disabled = false;
+                ui.bingoBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+                ui.bingoBtn.textContent = "Bingo!";
             }
-        });
-
-        let winRecorded = false;
-        await runTransaction(db, async (transaction) => {
-            const gameRefForWin = doc(db, "activeGames", state.gameId);
-            const gDoc = await transaction.get(gameRefForWin);
-            if (!gDoc.data().winner) {
-                transaction.update(gameRefForWin, { winner: winner.name });
-                winRecorded = true;
-            }
-        });
-
-        if (winRecorded) {
-            await cleanupEndedGame(state.gameId);
         }
     } else {
         // Re-enable the button if it wasn't a valid bingo
@@ -432,91 +623,10 @@ export async function checkBingo() {
     }
 }
 
-export async function cleanupEndedGame(endedGameId) {
-    if (storage) {
-        try {
-            const claimsFolderRef = ref(storage, `activeGames/${endedGameId}/claims`);
-            const fileList = await listAll(claimsFolderRef);
-            const deletePromises = fileList.items.map(fileRef => deleteObject(fileRef));
-            await Promise.all(deletePromises);
-        } catch (e) {
-            console.warn("Storage cleanup failed or no files to delete:", e);
-        }
-    }
-
-    const gameRef = doc(db, "activeGames", endedGameId);
-    const gameDoc = await getDoc(gameRef);
-    let gameData = null;
-    if (gameDoc.exists()) {
-        gameData = gameDoc.data();
-    }
-
-    const playersSnapshot = await getDocs(collection(db, `activeGames/${endedGameId}/players`));
-    const playersData = [];
-    
-    const playerPromises = playersSnapshot.docs.map(async (playerDoc) => {
-        const pId = playerDoc.id;
-        const pData = playerDoc.data();
-        
-        playersData.push({
-            id: pId,
-            playerName: pData.playerName || "Unknown",
-            score: pData.score || 0
-        });
-
-        const userDocRef = doc(db, "users", pId);
-        try {
-            await runTransaction(db, async (transaction) => {
-                const userDoc = await transaction.get(userDocRef);
-                if (!userDoc.exists()) return;
-                
-                const userData = userDoc.data();
-                const stats = userData.stats || { gamesPlayed: 0, gamesWon: 0, totalScore: 0, modesPlayed: {} };
-                
-                stats.gamesPlayed++;
-                if (pData.playerName === gameData.winner) stats.gamesWon++;
-                stats.totalScore += (pData.score || 0);
-                const mode = gameData.mode || 'unknown';
-                stats.modesPlayed[mode] = (stats.modesPlayed[mode] || 0) + 1;
-                
-                transaction.update(userDocRef, {
-                    activeGames: arrayRemove(endedGameId),
-                    stats: stats
-                });
-            });
-        } catch (error) {
-            // Expected for guests
-        }
-
-        try {
-            await deleteDoc(doc(db, `activeGames/${endedGameId}/players`, pId));
-        } catch (error) {
-            console.warn("Could not delete player doc", error);
-        }
-    });
-
-    await Promise.all(playerPromises);
-
-    if (gameData) {
-        try {
-            const pastGameRef = doc(db, "pastGames", endedGameId);
-            await setDoc(pastGameRef, {
-                ...gameData,
-                archivedAt: serverTimestamp(),
-                participants: playersData
-            });
-
-            await deleteDoc(gameRef);
-        } catch (error) {
-            console.error("Error archiving game:", error);
-        }
-    }
-}
-
 export function listenForLeaderboardUpdates() {
     if (!ui.leaderboard) return; 
     const q = query(collection(db, "users"), orderBy("stats.gamesWon", "desc"));
-    state.unsubscribe.leaderboard = onSnapshot(q, (querySnapshot) => {
+    registerListener('leaderboard', onSnapshot(q, (querySnapshot) => {
         if (!ui.leaderboard) return;
         const players = [];
         querySnapshot.forEach((userDoc) => {
@@ -527,14 +637,14 @@ export function listenForLeaderboardUpdates() {
         });
         state.leaderboardData = players;
         renderLeaderboard();
-    });
+    }));
 }
 
 export function renderLeaderboard() {
     if (!ui.leaderboard) return;
     ui.leaderboard.innerHTML = '';
     
-    let players = state.leaderboardData;
+    let players = state.leaderboardData || [];
     
     if (state.leaderboardMode === 'friends') {
         const friendsList = state.friendsList || [];
@@ -543,7 +653,10 @@ export function renderLeaderboard() {
     }
     
     if (players.length === 0) {
-        ui.leaderboard.innerHTML = '<p class="text-gray-500 text-center py-4">No winners yet!</p>';
+        const emptyText = state.leaderboardMode === 'friends'
+            ? (state.currentUser ? 'No winners among your friends yet!' : 'Log in to see your friends leaderboard!')
+            : 'No winners yet!';
+        ui.leaderboard.innerHTML = `<p class="text-gray-500 text-center py-4">${emptyText}</p>`;
         return;
     }
 
@@ -575,15 +688,43 @@ export function listenForRecentGames() {
             return;
         }
         const fragment = document.createDocumentFragment();
+        let validCount = 0;
         snapshot.forEach((gameDoc) => {
             const gameData = gameDoc.data();
+            if (!Array.isArray(gameData.allPhrases) || gameData.allPhrases.length === 0) return;
+            validCount++;
             const entry = document.createElement('div');
-            entry.className = 'bg-gray-700 p-3 rounded-md mb-2 flex justify-between items-center';
+            entry.className = 'bg-gray-700 p-3 rounded-md mb-2 flex justify-between items-center gap-2';
+
+            const sampleText = gameData.allPhrases.slice(0, 5).join(' ');
+            const hasHebrew = /[\u0590-\u05FF]/.test(sampleText);
+            const hasLatin = /[A-Za-z]/.test(sampleText);
+            const langLabel = hasHebrew && hasLatin ? 'HE/EN' : (hasHebrew ? 'HE' : 'EN');
+            const langColor = hasHebrew ? 'bg-purple-600' : 'bg-emerald-600';
+
+            const infoDiv = document.createElement('div');
+            infoDiv.className = 'min-w-0 flex-1';
+
+            const topRow = document.createElement('div');
+            topRow.className = 'flex items-center gap-2';
+            const badge = document.createElement('span');
+            badge.className = `${langColor} text-white text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0`;
+            badge.textContent = langLabel;
             const dateEl = document.createElement('span');
-            dateEl.className = 'text-sm text-gray-400';
+            dateEl.className = 'text-xs text-gray-400 truncate';
             dateEl.textContent = gameData.createdAt?.toDate().toLocaleDateString() || 'Recent Game';
+            topRow.appendChild(badge);
+            topRow.appendChild(dateEl);
+
+            const previewEl = document.createElement('p');
+            previewEl.className = 'text-xs text-gray-200 truncate mt-1';
+            previewEl.textContent = gameData.allPhrases.slice(0, 3).join(', ');
+
+            infoDiv.appendChild(topRow);
+            infoDiv.appendChild(previewEl);
+
             const useBtn = document.createElement('button');
-            useBtn.className = 'bg-blue-600 text-white text-xs font-bold py-1 px-3 rounded hover:bg-blue-700';
+            useBtn.className = 'bg-blue-600 text-white text-xs font-bold py-1 px-3 rounded hover:bg-blue-700 shrink-0';
             useBtn.textContent = 'Use';
             useBtn.onclick = () => {
                 ui.phrasesInput.value = gameData.allPhrases.join('\n');
@@ -593,11 +734,15 @@ export function listenForRecentGames() {
                 updatePhraseCount();
                 window.scrollTo(0, 0); 
             };
-            entry.appendChild(dateEl);
+            entry.appendChild(infoDiv);
             entry.appendChild(useBtn);
             fragment.appendChild(entry);
         });
-        ui.recentGames.appendChild(fragment);
+        if (validCount === 0) {
+            ui.recentGames.innerHTML = '<p class="text-gray-500 text-center py-4">No recent phrase sets found.</p>';
+        } else {
+            ui.recentGames.appendChild(fragment);
+        }
     }, (error) => {
         console.error("Error fetching recent games:", error);
         if (ui.recentGames) {
@@ -607,12 +752,47 @@ export function listenForRecentGames() {
 }
 
 export function listenForGameUpdates(id) {
-    state.unsubscribe.game = onSnapshot(doc(db, "activeGames", id), (gameSnapshot) => {
-        if (!gameSnapshot.exists()) return;
+    registerListener('game', onSnapshot(doc(db, "activeGames", id), (gameSnapshot) => {
+        if (state.gameId !== id) return; // Ignore updates if we have left this game
+        
         const gameData = gameSnapshot.data();
+        if (!gameData) return;
         state.currentGameData = gameData;
+        
+        // Mid-game ban enforcement (for kicks disguised as bans, or live bans)
+        if (!gameSnapshot.metadata.fromCache && gameData.bannedPlayers && gameData.bannedPlayers[state.playerId]) {
+            const banInfo = gameData.bannedPlayers[state.playerId];
+            let isBanActive = true;
+            if (!banInfo.isPermanent && banInfo.expiresAt) {
+                const expiryDate = banInfo.expiresAt.toDate ? banInfo.expiresAt.toDate() : new Date(banInfo.expiresAt);
+                if (new Date() > expiryDate) isBanActive = false;
+            }
+            
+            if (isBanActive) {
+                let customMessage = banInfo.isPermanent 
+                    ? "You have been permanently banned from this game."
+                    : "You have been banned from this game.";
+                
+                if (banInfo.reason) {
+                    customMessage += `<br><br><span class="text-sm font-semibold text-gray-400">Reason:</span><br><span class="text-base text-gray-200">${banInfo.reason}</span>`;
+                }
+                
+                if (!banInfo.isPermanent && banInfo.expiresAt) {
+                    const expiryDate = banInfo.expiresAt.toDate ? banInfo.expiresAt.toDate() : new Date(banInfo.expiresAt);
+                    customMessage += `<br><br><span class="text-sm font-semibold text-gray-400">Expires:</span><br><span class="text-base text-gray-200">${expiryDate.toLocaleString()}</span>`;
+                }
+                handlePlayerRemoval('banned', customMessage);
+                return;
+            }
+        }
         if (gameData.winner) {
-            if (ui.winnerModal.classList.contains('hidden')) {
+            state.lastCompletedGameId = id;
+            state.lastCompletedGameData = { ...gameData };
+            if (!ui.winnerModal || ui.winnerModal.classList.contains('hidden')) {
+                if (localCardCache && localMarkedCache) {
+                    renderBingoCard(localCardCache, localMarkedCache, toggleCell, gameData);
+                }
+                celebrateWin();
                 renderWinnerModal(gameData.winner);
             }
             if (state.unsubscribe.players) {
@@ -629,14 +809,21 @@ export function listenForGameUpdates(id) {
                 }
             });
         } else if (gameData.mode === 'classic') {
+            configureBoardLayout(gameData);
             renderCallerUI(gameData, state.playerId);
             // Re-render bingo card to reflect potentially newly drawn items
-            const playerRef = doc(db, `activeGames/${id}/players`, state.playerId);
-            getDoc(playerRef).then(pDoc => {
-                if (pDoc.exists()) {
-                    renderBingoCard(JSON.parse(pDoc.data().card), pDoc.data().markedCells, toggleCell, gameData);
-                }
-            });
+            if (localCardCache && localMarkedCache) {
+                renderBingoCard(localCardCache, localMarkedCache, toggleCell, gameData);
+            } else {
+                const playerRef = doc(db, `activeGames/${id}/players`, state.playerId);
+                getDoc(playerRef).then(pDoc => {
+                    if (pDoc.exists() && pDoc.data().card) {
+                        localCardCache = JSON.parse(pDoc.data().card);
+                        localMarkedCache = pDoc.data().markedCells;
+                        renderBingoCard(localCardCache, localMarkedCache, toggleCell, gameData);
+                    }
+                });
+            }
         } else if (gameData.rarePhrases) {
             import('./jury.js').then(j => {
                 const onClaim = gameData.votingEnabled ? (idx) => j.openEvidenceModal(idx, true) : claimRarePhrase;
@@ -649,12 +836,30 @@ export function listenForGameUpdates(id) {
         if (state.currentPlayers && state.currentPlayers.length > 0) {
             renderPlayerProgress(state.currentPlayers, state.playerId, gameData);
         }
+    }));
+}
+
+export function handlePlayerRemoval(reason, customMessage = null) {
+    import('./ui.js').then(uiModule => {
+        const msg = customMessage || `You have been ${reason} from this game.`;
+        const title = reason === 'banned' ? "Access Denied" : "Removed";
+        uiModule.showMessage(title, msg);
+        const backBtn = document.getElementById('back-to-home-btn');
+        if (backBtn) {
+            backBtn.click();
+        } else {
+            window.location.href = window.location.pathname;
+        }
     });
 }
 
 export function listenForPlayerUpdates(id) {
     let lastMarkedCellsStr = null;
-    state.unsubscribe.players = onSnapshot(query(collection(db, `activeGames/${id}/players`)), (snapshot) => {
+    let wasInGame = false;
+    
+    registerListener('players', onSnapshot(query(collection(db, `activeGames/${id}/players`)), (snapshot) => {
+        if (state.gameId !== id) return; // Ignore updates if we have left this game
+        
         const players = [];
         snapshot.forEach((playerDoc) => {
             players.push({ id: playerDoc.id, ...playerDoc.data() });
@@ -662,75 +867,99 @@ export function listenForPlayerUpdates(id) {
 
         state.currentPlayers = players;
         renderPlayerProgress(players, state.playerId, state.currentGameData);
+        
+        // Re-render claims to reflect updated jury sizes
+        if (state.activeClaims) {
+            renderActiveClaims([...state.activeClaims]);
+        }
 
         const currentPlayer = players.find(p => p.id === state.playerId);
+        
+        if (currentPlayer) {
+            wasInGame = true;
+        } else if (wasInGame && state.gameId === id) {
+            if (snapshot.metadata.fromCache) return; // Prevent spurious kicks due to local cache
+
+            let reason = 'kicked';
+            let customMessage = null;
+            
+            if (state.currentGameData && state.currentGameData.bannedPlayers && state.currentGameData.bannedPlayers[state.playerId]) {
+                const banInfo = state.currentGameData.bannedPlayers[state.playerId];
+                let isBanActive = true;
+                
+                if (!banInfo.isPermanent && banInfo.expiresAt) {
+                    const expiryDate = banInfo.expiresAt.toDate ? banInfo.expiresAt.toDate() : new Date(banInfo.expiresAt);
+                    if (new Date() > expiryDate) isBanActive = false;
+                }
+                
+                if (isBanActive) {
+                    reason = 'banned';
+                    customMessage = banInfo.isPermanent 
+                        ? "You have been permanently banned from this game."
+                        : "You have been banned from this game.";
+                    
+                    if (banInfo.reason) {
+                        customMessage += `<br><br><span class="text-sm font-semibold text-gray-400">Reason:</span><br><span class="text-base text-gray-200">${banInfo.reason}</span>`;
+                    }
+                    
+                    if (!banInfo.isPermanent && banInfo.expiresAt) {
+                        const expiryDate = banInfo.expiresAt.toDate ? banInfo.expiresAt.toDate() : new Date(banInfo.expiresAt);
+                        customMessage += `<br><br><span class="text-sm font-semibold text-gray-400">Expires:</span><br><span class="text-base text-gray-200">${expiryDate.toLocaleString()}</span>`;
+                    }
+                }
+            }
+            
+            handlePlayerRemoval(reason, customMessage);
+            return;
+        }
+
         if (currentPlayer && state.currentGameData) {
             const isSocialLogic = state.currentGameData.mode === 'social' || (state.currentGameData.mode === 'phrase' && state.currentGameData.votingEnabled);
             
             if (!isSocialLogic) {
                 const markedCellsData = currentPlayer.markedCells;
-                if (markedCellsData) {
+                if (markedCellsData && !isFlushingToggles && pendingCellToggles.length === 0) {
                     const currentMarkedCellsStr = markedCellsData.join('');
-                    if (lastMarkedCellsStr !== currentMarkedCellsStr) {
+                    if (lastMarkedCellsStr !== currentMarkedCellsStr || !localCardCache) {
                         lastMarkedCellsStr = currentMarkedCellsStr;
-                        const cardData = JSON.parse(currentPlayer.card);
-                        renderBingoCard(cardData, markedCellsData, toggleCell, state.currentGameData);
+                        localCardCache = JSON.parse(currentPlayer.card);
+                        localMarkedCache = markedCellsData;
+                        renderBingoCard(localCardCache, localMarkedCache, toggleCell, state.currentGameData);
                     }
                 }
             } else if (state.currentGameData.phase === 'active') {
                 import('./social.js').then(s => s.renderSocialBoard(currentPlayer));
                 // Update lobby if in drafting phase
             } else if (state.currentGameData.phase === 'drafting') {
-                 import('./social.js').then(s => s.updateLobbyUI());
+                const hasVetoes = currentPlayer.customBoard && currentPlayer.customBoard.some(sq => sq.state === 'vetoed');
+                if (currentPlayer.isReady && !hasVetoes) {
+                    import('./social.js').then(s => s.updateLobbyUI());
+                } else if (hasVetoes && ui.draftGameView?.classList.contains('hidden')) {
+                    import('./social.js').then(s => s.renderDraftBoard(currentPlayer.customBoard));
+                }
             }
         }
-    });
+    }));
 }
 
 export async function claimRarePhrase(index) {
     try {
-        await runTransaction(db, async (transaction) => {
-            const gameRef = doc(db, "activeGames", state.gameId);
-            const playerRef = doc(db, `activeGames/${state.gameId}/players`, state.playerId);
-            const gameDoc = await transaction.get(gameRef);
-            const playerDoc = await transaction.get(playerRef);
-            if (!gameDoc.exists() || !playerDoc.exists()) throw "Game or player not found.";
-            const gameData = gameDoc.data();
-            const playerData = playerDoc.data();
-            if (gameData.rarePhrases[index].claimedBy === null) {
-                const updatedRarePhrases = [...gameData.rarePhrases];
-                updatedRarePhrases[index] = { ...updatedRarePhrases[index], claimedBy: state.playerId, claimedByName: playerData.playerName };
-                const newScore = (playerData.score || 0) + 300;
-                transaction.update(gameRef, { rarePhrases: updatedRarePhrases });
-                transaction.update(playerRef, { score: newScore });
-            } else {
-                showMessage("Too Late!", "Someone else just claimed that rare phrase.");
-            }
-        });
+        const claimReq = httpsCallable(functions, 'claimRarePhrase');
+        await claimReq({ gameId: state.gameId, index: index });
     } catch (error) {
         console.error("Failed to claim rare phrase:", error);
-        showMessage("Error", "Could not claim the phrase. Please try again.");
+        if (error.message.includes('already claimed')) {
+             showMessage("Too Late!", "Someone else just claimed that rare phrase.");
+        } else {
+             showMessage("Error", "Could not claim the phrase. Please try again.");
+        }
     }
 }
 
 export async function unclaimRarePhrase(index) {
     try {
-        await runTransaction(db, async (transaction) => {
-            const gameRef = doc(db, "activeGames", state.gameId);
-            const playerRef = doc(db, `activeGames/${state.gameId}/players`, state.playerId);
-            const gameDoc = await transaction.get(gameRef);
-            const playerDoc = await transaction.get(playerRef);
-            if (!gameDoc.exists() || !playerDoc.exists()) throw "Game or player not found.";
-            const gameData = gameDoc.data();
-            const playerData = playerDoc.data();
-            if (gameData.rarePhrases[index].claimedBy === state.playerId) {
-                const updatedRarePhrases = [...gameData.rarePhrases];
-                updatedRarePhrases[index] = { ...updatedRarePhrases[index], claimedBy: null, claimedByName: null };
-                const newScore = (playerData.score || 0) - 300;
-                transaction.update(gameRef, { rarePhrases: updatedRarePhrases });
-                transaction.update(playerRef, { score: newScore });
-            }
-        });
+        const unclaimReq = httpsCallable(functions, 'unclaimRarePhrase');
+        await unclaimReq({ gameId: state.gameId, index: index });
     } catch (error) {
         console.error("Failed to unclaim rare phrase:", error);
         showMessage("Error", "Could not unclaim the phrase. Please try again.");
@@ -739,14 +968,18 @@ export async function unclaimRarePhrase(index) {
 
 export function listenForUserUpdates(uid) {
     const userDocRef = doc(db, "users", uid);
-    state.unsubscribe.gameUser = onSnapshot(userDocRef, (userDoc) => {
+    registerListener('gameUser', onSnapshot(userDocRef, (userDoc) => {
         if (userDoc.exists()) {
+            const data = userDoc.data();
             if (state.currentUser) {
-                state.currentUser.activeGames = userDoc.data().activeGames || [];
+                state.currentUser = { ...state.currentUser, ...data };
+                if (ui.userDisplayName && data.displayName) {
+                    ui.userDisplayName.textContent = data.displayName;
+                }
             }
-            renderActiveGamesList(userDoc.data().activeGames || []);
+            renderActiveGamesList(data.activeGames || []);
         }
-    });
+    }));
 }
 
 export async function drawNextItem() {
@@ -775,6 +1008,35 @@ export async function drawNextItem() {
     } catch (error) {
         console.error("Error drawing item:", error);
         if (typeof error === 'string') showMessage("Error", error);
+    }
+}
+
+export async function unbanPlayer(targetPlayerId) {
+    try {
+        const gameRef = doc(db, "activeGames", state.gameId);
+        
+        await runTransaction(db, async (transaction) => {
+            const gameDoc = await transaction.get(gameRef);
+            if (!gameDoc.exists()) throw "Game not found";
+            
+            const gameData = gameDoc.data();
+            if (!gameData.managers || !gameData.managers.includes(state.playerId)) throw "Not authorized";
+            
+            const bannedPlayers = gameData.bannedPlayers || {};
+            if (bannedPlayers[targetPlayerId]) {
+                delete bannedPlayers[targetPlayerId];
+                transaction.update(gameRef, { bannedPlayers });
+            }
+        });
+        
+        showMessage("Success", "Player ban has been lifted.");
+        import('./ui.js').then(m => {
+            const modal = document.getElementById('manage-bans-modal');
+            if (modal) modal.classList.add('hidden');
+        });
+    } catch (error) {
+        console.error("Error lifting ban:", error);
+        showMessage("Error", "Failed to lift ban.");
     }
 }
 
@@ -820,5 +1082,86 @@ export async function demoteManager(targetPlayerId) {
     } catch (error) {
         console.error("Error demoting manager:", error);
         if (typeof error === 'string') showMessage("Error", error);
+    }
+}
+
+export async function banPlayer(targetPlayerId, banOptions) {
+    try {
+        const gameRef = doc(db, "activeGames", state.gameId);
+        
+        await runTransaction(db, async (transaction) => {
+            const gameDoc = await transaction.get(gameRef);
+            if (!gameDoc.exists()) throw "Game not found";
+            
+            const gameData = gameDoc.data();
+            if (!gameData.managers || !gameData.managers.includes(state.playerId)) throw "Not authorized";
+            if (targetPlayerId === gameData.creatorId) throw "Cannot ban the game creator";
+            
+            const bannedPlayers = gameData.bannedPlayers || {};
+            bannedPlayers[targetPlayerId] = {
+                reason: banOptions.reason || null,
+                isPermanent: banOptions.isPermanent,
+                expiresAt: banOptions.expiresAt || null,
+                bannedAt: Date.now()
+            };
+            
+            // Also remove them from managers if they were one
+            let managers = gameData.managers || [];
+            if (managers.includes(targetPlayerId)) {
+                managers = managers.filter(id => id !== targetPlayerId);
+                // We let the backend onPlayerCountChanged handle promoting a new manager if it drops to 0?
+                // Wait! If deleteData is false, the backend WON'T run onPlayerCountChanged!
+                // So if managers drops to 0, we must promote a new one here if possible, but actually we are a manager!
+                // We are doing the banning, so we are a manager. Managers won't drop to 0!
+            }
+            
+            transaction.update(gameRef, { bannedPlayers, managers });
+        });
+        
+        if (banOptions.deleteData) {
+            const playerDocRef = doc(db, `activeGames/${state.gameId}/players`, targetPlayerId);
+            await deleteDoc(playerDocRef);
+        }
+        
+        // Also remove the game from their activeGames list so they don't see it on home
+        const userDocRef = doc(db, "users", targetPlayerId);
+        await updateDoc(userDocRef, {
+            activeGames: arrayRemove(state.gameId)
+        });
+        
+        showMessage("Success", "Player has been banned.");
+    } catch (error) {
+        console.error("Error banning player:", error);
+        showMessage("Error", "Failed to ban player.");
+    }
+}
+
+export async function kickPlayer(targetPlayerId) {
+    try {
+        const gameRef = doc(db, "activeGames", state.gameId);
+        const gameDoc = await getDoc(gameRef);
+        if (!gameDoc.exists()) return;
+        const gameData = gameDoc.data();
+        
+        if (!gameData.managers || !gameData.managers.includes(state.playerId)) {
+            showMessage("Error", "Not authorized to kick players.");
+            return;
+        }
+        if (targetPlayerId === gameData.creatorId) {
+            showMessage("Error", "Cannot kick the game creator.");
+            return;
+        }
+        
+        const playerDocRef = doc(db, `activeGames/${state.gameId}/players`, targetPlayerId);
+        await deleteDoc(playerDocRef);
+        
+        const userDocRef = doc(db, "users", targetPlayerId);
+        await updateDoc(userDocRef, {
+            activeGames: arrayRemove(state.gameId)
+        });
+        
+    } catch (error) {
+        console.error("Error kicking player:", error);
+        showMessage("Error", "Failed to kick player.");
     }
 }

@@ -1,62 +1,85 @@
-import { collection, query, where, getDocs, doc, updateDoc, arrayUnion, arrayRemove, runTransaction, onSnapshot, getDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-import { db } from './firebase.js';
-import { ui, showMessage, updateFriendRequestCount, renderFriendRequestsModal, renderFriendsList, updateGameInviteCount, renderGameInvitesModal, renderGameInvitesList } from './ui.js';
-import { state } from './script.js';
+import { collection, query, limit, getDocs, doc, updateDoc, arrayUnion, arrayRemove, onSnapshot, getDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+import { httpsCallable } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js";
+import { db, functions } from './firebase.js';
+import { ui, showMessage, updateFriendRequestCount, renderFriendRequestsModal, renderFriendsList, updateGameInviteCount, renderGameInvitesModal, renderGameInvitesList, renderInGameInviteModal } from './ui.js';
+import { state, registerListener } from './stateManager.js';
 import * as game from './game.js';
 
 let friendRequestSenders = [];
 let gameInvites = [];
+let cachedFriendsData = [];
 
 export async function searchUsers(searchTerm) {
-    ui.friendSearchResults.innerHTML = '<p class="text-gray-400">Searching...</p>';
-    const usersRef = collection(db, "users");
-    const q = query(usersRef, where("displayName", "==", searchTerm));
-    const querySnapshot = await getDocs(q);
-    
-    ui.friendSearchResults.innerHTML = '';
-    if (querySnapshot.empty) {
-        ui.friendSearchResults.innerHTML = '<p class="text-gray-500">No users found with that name.</p>';
+    if (!state.currentUser) {
+        ui.friendSearchResults.innerHTML = '<p class="text-gray-500">Please log in to search for friends.</p>';
         return;
     }
-    
-    querySnapshot.forEach(docSnap => {
-        const user = { id: docSnap.id, ...docSnap.data() };
-        if (user.id === state.currentUser.uid) return;
+    const cleanTerm = (searchTerm || '').trim();
+    if (!cleanTerm) {
+        ui.friendSearchResults.innerHTML = '<p class="text-gray-500">Enter a display name to search.</p>';
+        return;
+    }
+    ui.friendSearchResults.innerHTML = '<p class="text-gray-400">Searching...</p>';
+    try {
+        const usersRef = collection(db, "users");
+        const q = query(usersRef, limit(200));
+        const querySnapshot = await getDocs(q);
+        const lowerTerm = cleanTerm.toLowerCase();
+        const existingFriends = state.friendsList || [];
 
-        const resultDiv = document.createElement('div');
-        resultDiv.className = 'flex items-center justify-between bg-gray-700 p-2 rounded';
-        
-        const nameEl = document.createElement('span');
-        nameEl.textContent = user.displayName;
-        resultDiv.appendChild(nameEl);
+        ui.friendSearchResults.innerHTML = '';
+        let matchCount = 0;
 
-        const addBtn = document.createElement('button');
-        addBtn.dataset.action = 'add-friend';
-        addBtn.dataset.id = user.id;
-        addBtn.className = 'bg-green-600 text-white text-xs font-bold py-1 px-2 rounded hover:bg-green-700';
-        addBtn.textContent = 'Add Friend';
-        resultDiv.appendChild(addBtn);
+        querySnapshot.forEach(docSnap => {
+            const user = { id: docSnap.id, ...docSnap.data() };
+            if (user.id === state.currentUser.uid) return;
+            if (!user.displayName || !user.displayName.toLowerCase().includes(lowerTerm)) return;
+            matchCount++;
 
-        ui.friendSearchResults.appendChild(resultDiv);
-    });
+            const resultDiv = document.createElement('div');
+            resultDiv.className = 'flex items-center justify-between bg-gray-700 p-2 rounded';
+
+            const nameEl = document.createElement('span');
+            nameEl.textContent = user.displayName;
+            resultDiv.appendChild(nameEl);
+
+            if (existingFriends.includes(user.id)) {
+                const badge = document.createElement('span');
+                badge.className = 'text-xs text-green-400 font-semibold';
+                badge.textContent = 'Friends ✓';
+                resultDiv.appendChild(badge);
+            } else {
+                const addBtn = document.createElement('button');
+                addBtn.dataset.action = 'add-friend';
+                addBtn.dataset.id = user.id;
+                addBtn.className = 'bg-green-600 text-white text-xs font-bold py-1 px-2 rounded hover:bg-green-700';
+                addBtn.textContent = 'Add Friend';
+                resultDiv.appendChild(addBtn);
+            }
+
+            ui.friendSearchResults.appendChild(resultDiv);
+        });
+
+        if (matchCount === 0) {
+            ui.friendSearchResults.innerHTML = '<p class="text-gray-500">No users found matching that name.</p>';
+        }
+    } catch (error) {
+        console.error("Error searching users:", error);
+        ui.friendSearchResults.innerHTML = '<p class="text-red-400">Could not search right now. Please try again.</p>';
+    }
 }
 
 export async function sendFriendRequest(recipientId) {
     if (!state.currentUser) return;
-    const senderId = state.currentUser.uid;
-
-    const recipientRef = doc(db, "users", recipientId);
-
     try {
-        await updateDoc(recipientRef, {
-            friendRequests: arrayUnion(senderId)
-        });
+        const sendReq = httpsCallable(functions, 'sendFriendRequest');
+        await sendReq({ recipientId: recipientId });
         showMessage("Success", "Friend request sent!");
         ui.friendSearchResults.innerHTML = '';
         ui.friendSearchInput.value = '';
     } catch (error) {
         console.error("Error sending friend request:", error);
-        showMessage("Error", "Could not send friend request.");
+        showMessage("Error", error.message || "Could not send friend request.");
     }
 }
 
@@ -66,23 +89,11 @@ export function openFriendRequestsModal() {
 
 export async function acceptFriendRequest(senderId) {
     if (!state.currentUser) return;
-    const currentUserId = state.currentUser.uid;
-
-    const currentUserRef = doc(db, "users", currentUserId);
-    const senderUserRef = doc(db, "users", senderId);
-
     try {
-        await runTransaction(db, async (transaction) => {
-            transaction.update(currentUserRef, {
-                friends: arrayUnion(senderId),
-                friendRequests: arrayRemove(senderId)
-            });
-            transaction.update(senderUserRef, {
-                friends: arrayUnion(currentUserId)
-            });
-        });
+        const acceptReq = httpsCallable(functions, 'acceptFriendRequest');
+        await acceptReq({ senderId: senderId });
         showMessage("Success", "Friend request accepted!");
-        ui.friendRequestsModal.classList.add('hidden');
+        ui.friendRequestsModal?.classList.add('hidden');
     } catch (error) {
         console.error("Error accepting friend request:", error);
         showMessage("Error", "Could not accept friend request.");
@@ -91,15 +102,11 @@ export async function acceptFriendRequest(senderId) {
 
 export async function declineFriendRequest(senderId) {
     if (!state.currentUser) return;
-    const currentUserId = state.currentUser.uid;
-    const currentUserRef = doc(db, "users", currentUserId);
-
     try {
-        await updateDoc(currentUserRef, {
-            friendRequests: arrayRemove(senderId)
-        });
+        const declineReq = httpsCallable(functions, 'declineFriendRequest');
+        await declineReq({ senderId: senderId });
         showMessage("Success", "Friend request declined.");
-        ui.friendRequestsModal.classList.add('hidden');
+        ui.friendRequestsModal?.classList.add('hidden');
     } catch (error) {
         console.error("Error declining friend request:", error);
         showMessage("Error", "Could not decline friend request.");
@@ -108,7 +115,7 @@ export async function declineFriendRequest(senderId) {
 
 export function listenForFriendsAndRequests(uid) {
     const userDocRef = doc(db, "users", uid);
-    state.unsubscribe.friendsUser = onSnapshot(userDocRef, async (userDoc) => {
+    registerListener('friendsUser', onSnapshot(userDocRef, async (userDoc) => {
         if (userDoc.exists()) {
             const userData = userDoc.data();
 
@@ -129,9 +136,10 @@ export function listenForFriendsAndRequests(uid) {
             if(friends.length > 0) {
                 const friendPromises = friends.map(id => getDoc(doc(db, "users", id)));
                 const friendDocs = await Promise.all(friendPromises);
-                const friendsData = friendDocs.map(d => ({id: d.id, ...d.data()}));
-                renderFriendsList(friendsData);
+                cachedFriendsData = friendDocs.filter(d => d.exists()).map(d => ({id: d.id, ...d.data()}));
+                renderFriendsList(cachedFriendsData);
             } else {
+                cachedFriendsData = [];
                 renderFriendsList([]);
             }
             
@@ -144,11 +152,23 @@ export function listenForFriendsAndRequests(uid) {
             updateGameInviteCount(gameInvites.length);
             renderGameInvitesList(gameInvites);
         }
-    });
+    }));
 }
 
-export async function sendGameInvite(friendId, gameId) {
-    if (!state.currentUser) return;
+export async function openInGameInviteModal() {
+    if (!state.currentUser || !state.gameId) return;
+    let friendsData = cachedFriendsData;
+    if ((!friendsData || friendsData.length === 0) && state.friendsList && state.friendsList.length > 0) {
+        const friendDocs = await Promise.all(state.friendsList.map(id => getDoc(doc(db, "users", id))));
+        friendsData = friendDocs.filter(d => d.exists()).map(d => ({ id: d.id, ...d.data() }));
+        cachedFriendsData = friendsData;
+    }
+    const inGameIds = (state.currentPlayers || []).map(p => p.id);
+    renderInGameInviteModal(friendsData || [], state.gameId, inGameIds);
+}
+
+export async function sendGameInvite(friendId, gameId, triggerBtn = null) {
+    if (!state.currentUser || !gameId) return;
 
     const friendRef = doc(db, "users", friendId);
     try {
@@ -159,8 +179,15 @@ export async function sendGameInvite(friendId, gameId) {
                 timestamp: new Date()
             })
         });
-        showMessage("Success", "Game invite sent!");
-        ui.inviteModal.classList.add('hidden');
+        if (triggerBtn) {
+            triggerBtn.disabled = true;
+            triggerBtn.textContent = 'Sent!';
+            triggerBtn.classList.remove('bg-green-600', 'hover:bg-green-700');
+            triggerBtn.classList.add('bg-gray-600', 'cursor-default');
+        } else {
+            showMessage("Success", "Game invite sent!");
+            ui.inviteModal?.classList.add('hidden');
+        }
     } catch (error) {
         console.error("Error sending game invite:", error);
         showMessage("Error", "Could not send invite.");
@@ -179,9 +206,11 @@ export async function acceptGameInvite(gameId) {
     const inviteToRemove = gameInvites.find(inv => inv.gameId === gameId);
 
     try {
-        await updateDoc(currentUserRef, {
-            gameInvites: arrayRemove(inviteToRemove)
-        });
+        if (inviteToRemove) {
+            await updateDoc(currentUserRef, {
+                gameInvites: arrayRemove(inviteToRemove)
+            });
+        }
         window.location.href = `${window.location.origin}${window.location.pathname}?game=${gameId}`;
     } catch (error) {
         console.error("Error accepting game invite:", error);
@@ -197,11 +226,13 @@ export async function declineGameInvite(gameId) {
     const inviteToRemove = gameInvites.find(inv => inv.gameId === gameId);
 
     try {
-        await updateDoc(currentUserRef, {
-            gameInvites: arrayRemove(inviteToRemove)
-        });
+        if (inviteToRemove) {
+            await updateDoc(currentUserRef, {
+                gameInvites: arrayRemove(inviteToRemove)
+            });
+        }
         showMessage("Success", "Invite declined.");
-        ui.gameInvitesModal.classList.add('hidden');
+        ui.gameInvitesModal?.classList.add('hidden');
     } catch (error) {
         console.error("Error declining game invite:", error);
         showMessage("Error", "Could not decline invite.");

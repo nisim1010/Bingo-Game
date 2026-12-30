@@ -1,7 +1,8 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-import { getAuth } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-import { getFirestore } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-import { getStorage } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-storage.js";
+import { getAuth, connectAuthEmulator } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+import { getFirestore, connectFirestoreEmulator } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+import { getStorage, connectStorageEmulator } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-storage.js";
+import { getFunctions, connectFunctionsEmulator } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js";
 
 const firebaseConfig = {
     apiKey: "AIzaSyDi4lqp8VnQK6OCWdTJ7nLg0MekDtuQqoY",
@@ -13,7 +14,7 @@ const firebaseConfig = {
     measurementId: "G-CGR9LQ8GJ3"
 };
 
-export let app, auth, db, storage;
+export let app, auth, db, storage, functions;
 
 export function initializeFirebase() {
     try {
@@ -21,6 +22,17 @@ export function initializeFirebase() {
         auth = getAuth(app);
         db = getFirestore(app);
         storage = getStorage(app);
+        functions = getFunctions(app);
+
+        // Automatically connect to the local emulators if developing locally
+        if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
+            const emulatorHost = window.location.hostname;
+            console.log(`Local development detected (${emulatorHost}). Connecting to Firebase Emulators.`);
+            connectFunctionsEmulator(functions, emulatorHost, 5001);
+            connectAuthEmulator(auth, `http://${emulatorHost}:9099`, { disableWarnings: true });
+            connectFirestoreEmulator(db, emulatorHost, 8080);
+            connectStorageEmulator(storage, emulatorHost, 9199);
+        }
     } catch (e) {
         console.error("Firebase init failed:", e);
         alert("Could not connect to the game server. Please check your Firebase configuration.");

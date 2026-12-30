@@ -1,53 +1,66 @@
 import { initializeFirebase, auth, db } from './firebase.js';
-import { assignUIElements, ui, updateAuthUI, openAuthModal, setupAuthModal, showView, showMessage, switchTab, renderInviteModal, switchLeaderboardMode } from './ui.js';
-import { handleAuthSubmit, handleLogout } from './auth.js';
+import { assignUIElements, ui, updateAuthUI, openAuthModal, setupAuthModal, showMessage, switchTab, renderInviteModal, switchLeaderboardMode, openResetPasswordModal, openManageBansModal, initSoundToggle, toggleSound } from './ui.js';
 import * as game from './game.js';
-import * as friends from './friends.js';
 import * as profile from './profile.js';
-import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-import { getDoc, doc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+import * as friends from './friends.js';
+import { onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, updateProfile } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+import { doc, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+import { state, navigate, clearListener } from './stateManager.js';
 
-// --- App State ---
-export let state = {
-    currentUser: null,
-    gameId: null,
-    gameMode: 'phrase',
-    playerId: null,
-    isRegisterMode: false,
-    leaderboardMode: 'friends',
-    leaderboardData: [],
-    friendsList: [],
-    currentPlayers: [],
-    currentGameData: null,
-    unsubscribe: {}
-};
-
+let pendingDisplayName = null;
 
 // --- Entry Point ---
 function init() {
     assignUIElements();
+    initSoundToggle();
     setupEventListeners();
     initializeFirebase();
 
-    onAuthStateChanged(auth, async user => {
-        if (state.unsubscribe.friendsUser) state.unsubscribe.friendsUser();
-        if (state.unsubscribe.gameUser) state.unsubscribe.gameUser();
-
+    onAuthStateChanged(auth, async (user) => {
         if (user) {
-            const userDocRef = doc(db, "users", user.uid);
-            const userDoc = await getDoc(userDocRef);
-            state.currentUser = { uid: user.uid, email: user.email, ...userDoc.data() };
+            const userRef = doc(db, "users", user.uid);
+            const userDoc = await getDoc(userRef);
+            let userData;
+            if (!userDoc.exists()) {
+                userData = {
+                    displayName: pendingDisplayName || user.displayName || user.email.split('@')[0],
+                    email: user.email,
+                    activeGames: [],
+                    pastGames: [],
+                    friends: [],
+                    friendRequests: [],
+                    gameInvites: [],
+                    stats: { gamesPlayed: 0, gamesWon: 0, totalScore: 0, modesPlayed: {} }
+                };
+                await setDoc(userRef, userData, { merge: true });
+            } else {
+                userData = userDoc.data();
+                if (pendingDisplayName && userData.displayName !== pendingDisplayName) {
+                    userData.displayName = pendingDisplayName;
+                    await setDoc(userRef, { displayName: pendingDisplayName }, { merge: true });
+                }
+            }
+            state.currentUser = { uid: user.uid, email: user.email, ...userData };
             state.playerId = user.uid;
             updateAuthUI(true, state.currentUser);
-            
+            if (state.pendingPostAuthAction === 'create') {
+                state.pendingPostAuthAction = null;
+                navigate('mode');
+            } else {
+                handleRouting();
+            }
             friends.listenForFriendsAndRequests(user.uid);
             game.listenForUserUpdates(user.uid);
         } else {
             state.currentUser = null;
             state.playerId = null;
             updateAuthUI(false, null);
+            
+            clearListener('friendsUser');
+            clearListener('gameUser');
+            
+            navigate('home');
         }
-        handleRouting();
     });
 
     game.listenForLeaderboardUpdates();
@@ -67,30 +80,35 @@ function setupEventListeners() {
         if (!target) return;
 
         const handleBackToHome = () => {
-            if (state.unsubscribe.game) state.unsubscribe.game();
-            if (state.unsubscribe.players) state.unsubscribe.players();
-            state.gameId = null;
-            window.history.pushState({}, '', window.location.pathname);
-            showView('home');
+            navigate('home');
         };
 
         const action = target.dataset.action || target.id;
         switch (action) {
             // Main Navigation
-            case 'go-to-create-btn': showView('mode'); break;
+            case 'go-to-create-btn':
+                if (!state.currentUser) {
+                    state.isRegisterMode = false;
+                    state.pendingPostAuthAction = 'create';
+                    openAuthModal(false, "You must be logged in to create a game.");
+                } else {
+                    navigate('mode');
+                }
+                break;
+            case 'toggle-sound-btn': toggleSound(); break;
             case 'select-phrase-bingo': 
                 state.gameMode = 'phrase';
-                showView('create'); 
+                navigate('create'); 
                 break;
             case 'select-classic-bingo':
                 state.gameMode = 'classic';
-                showView('create');
+                navigate('create');
                 break;
             case 'select-social-bingo':
                 state.gameMode = 'social';
-                showView('create');
+                navigate('create');
                 break;
-            case 'go-to-join-btn': showView('join'); break;
+            case 'go-to-join-btn': navigate('join'); break;
             case 'back-to-home-btn': handleBackToHome(); break;
             
             case 'leaderboard-tab-btn': switchTab('leaderboard'); break;
@@ -108,8 +126,14 @@ function setupEventListeners() {
                 break;
 
             // Auth Navigation & Modals
-            case 'login-btn-nav': openAuthModal(false); break;
-            case 'register-btn-nav': openAuthModal(true); break;
+            case 'login-btn-nav': 
+                state.isRegisterMode = false;
+                openAuthModal(false); 
+                break;
+            case 'register-btn-nav': 
+                state.isRegisterMode = true;
+                openAuthModal(true); 
+                break;
             case 'logout-btn': handleLogout(); break;
             case 'friend-requests-btn': friends.openFriendRequestsModal(); break;
             case 'game-invites-btn': friends.openGameInvitesModal(); break;
@@ -119,36 +143,89 @@ function setupEventListeners() {
             case 'create-game-btn': game.createNewGame(); break;
             case 'copy-link-btn': game.copyGameLink(); break;
             case 'go-to-my-card-btn': handleRouting(); break;
-            case 'join-by-id-btn':
+            case 'join-by-id-btn': {
                 const input = ui.joinByIdInput.value.trim();
+                if (!input) {
+                    showMessage("Invalid Input", "Please enter a Game ID or invite link.");
+                    break;
+                }
                 try {
                     const url = new URL(input);
                     state.gameId = url.searchParams.get("game");
                 } catch (_) { state.gameId = input; }
+                if (!state.gameId) {
+                    showMessage("Invalid Link", "That URL does not contain a valid game ID.");
+                    break;
+                }
                 handleRouting();
                 break;
+            }
             
             // In-Game Actions
             case 'copy-game-id-btn': game.copyGameId(); break;
             case 'bingo-btn': game.checkBingo(); break;
             case 'draw-next': game.drawNextItem(); break;
+            case 'manage-bans-btn': openManageBansModal(); break;
 
-            // Friend Actions
-            case 'friend-search-btn': 
-                const searchTerm = ui.friendSearchInput.value.trim();
-                if (searchTerm) friends.searchUsers(searchTerm);
+            // Friends & Delegated Actions
+            case 'friend-search-btn':
+                friends.searchUsers(ui.friendSearchInput.value.trim());
                 break;
-            case 'add-friend': friends.sendFriendRequest(target.dataset.id); break;
-            case 'accept-friend': friends.acceptFriendRequest(target.dataset.id); break;
-            case 'decline-friend': friends.declineFriendRequest(target.dataset.id); break;
-            case 'invite-friend': 
-                renderInviteModal(target.dataset.id, target.dataset.name, state.currentUser.activeGames);
+            case 'add-friend':
+                friends.sendFriendRequest(target.dataset.id);
                 break;
-            case 'send-game-invite':
-                friends.sendGameInvite(target.dataset.friendId, target.dataset.gameId);
+            case 'invite-friend':
+                renderInviteModal(target.dataset.id, target.dataset.name, state.currentUser?.activeGames || []);
                 break;
-            case 'accept-game-invite': friends.acceptGameInvite(target.dataset.gameId); break;
-            case 'decline-game-invite': friends.declineGameInvite(target.dataset.gameId); break;
+            case 'open-in-game-invite':
+                friends.openInGameInviteModal();
+                break;
+            case 'send-in-game-invite':
+                friends.sendGameInvite(target.dataset.friendId, target.dataset.gameId, target);
+                break;
+            case 'send-game-invite': 
+                friends.sendGameInvite(target.dataset.friendId, target.dataset.gameId); 
+                document.getElementById('invite-modal')?.classList.add('hidden');
+                break;
+            case 'accept-friend':
+            case 'accept-friend-request':
+                friends.acceptFriendRequest(target.dataset.id);
+                break;
+            case 'decline-friend':
+            case 'decline-friend-request':
+                friends.declineFriendRequest(target.dataset.id);
+                break;
+            case 'accept-game-invite':
+                friends.acceptGameInvite(target.dataset.gameId);
+                break;
+            case 'decline-game-invite':
+                friends.declineGameInvite(target.dataset.gameId);
+                break;
+            case 'close': {
+                const modal = target.closest('.modal-backdrop');
+                if (modal) modal.classList.add('hidden');
+                break;
+            }
+            
+            case 'forgot-password-btn':
+                ui.authModal.classList.add('hidden');
+                openResetPasswordModal();
+                break;
+            case 'back-to-login':
+                document.getElementById('reset-password-modal').classList.add('hidden');
+                state.isRegisterMode = false;
+                openAuthModal(false);
+                break;
+            case 'submit-reset-password':
+                handleResetPassword();
+                break;
+            case 'play-again':
+                game.playAgainRematch();
+                break;
+            case 'winner-go-home':
+                ui.winnerModal?.classList.add('hidden');
+                handleBackToHome();
+                break;
             
             // Social Actions
             case 'submit-draft-btn':
@@ -168,15 +245,13 @@ function setupEventListeners() {
                 break;
             
             // Generic Modal Actions
-            case 'close': target.closest('.modal-backdrop').classList.add('hidden'); break;
             case 'toggle-auth-mode':
                 state.isRegisterMode = !state.isRegisterMode;
                 setupAuthModal(state.isRegisterMode);
                 break;
             case 'submit-auth': handleAuthSubmit(state.isRegisterMode); break;
-            case 'play-again':
-                ui.winnerModal.classList.add('hidden');
-                handleBackToHome();
+            case 'open-reset-password':
+                openResetPasswordModal();
                 break;
         }
     });
@@ -185,6 +260,18 @@ function setupEventListeners() {
         const targetId = event.target.id;
         if (targetId === 'phrases-input' || targetId === 'rare-phrases-input') {
             game.updatePhraseCount();
+        }
+    });
+
+    appContainer.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter') return;
+        const targetId = event.target.id;
+        if (targetId === 'auth-email' || targetId === 'auth-password' || targetId === 'auth-display-name') {
+            handleAuthSubmit(state.isRegisterMode);
+        } else if (targetId === 'friend-search-input') {
+            friends.searchUsers(ui.friendSearchInput.value.trim());
+        } else if (targetId === 'join-by-id-input') {
+            ui.joinByIdBtn?.click();
         }
     });
 }
@@ -201,12 +288,83 @@ function handleRouting() {
         if (state.currentUser) {
             game.joinGame(state.currentUser.displayName, state.currentUser.uid);
         } else {
-            openAuthModal(false);
-            showMessage("Login Required", "You must be logged in to join this game.");
+            state.isRegisterMode = false;
+            openAuthModal(false, "You must be logged in to join this game.");
         }
     } else {
-        showView('home');
+        navigate('home');
     }
+}
+
+async function handleAuthSubmit(isRegister) {
+    const emailInput = document.getElementById('auth-email');
+    const passwordInput = document.getElementById('auth-password');
+    const authMessage = document.getElementById('auth-error');
+    
+    if (!emailInput || !passwordInput || !authMessage) return;
+    
+    const email = emailInput.value.trim();
+    const password = passwordInput.value;
+    authMessage.textContent = "";
+
+    if (!email || !password) {
+        authMessage.textContent = "Email and password are required.";
+        return;
+    }
+
+    try {
+        if (isRegister) {
+            const displayNameInput = document.getElementById('auth-display-name');
+            const displayName = displayNameInput.value.trim() || email.split('@')[0];
+            pendingDisplayName = displayName;
+            const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+            await updateProfile(userCredential.user, { displayName });
+            await setDoc(doc(db, "users", userCredential.user.uid), {
+                displayName: displayName,
+                email: email,
+                activeGames: [],
+                pastGames: [],
+                friends: [],
+                friendRequests: [],
+                gameInvites: [],
+                stats: { gamesPlayed: 0, gamesWon: 0, totalScore: 0, modesPlayed: {} }
+            }, { merge: true });
+            ui.authModal?.classList.add('hidden');
+        } else {
+            await signInWithEmailAndPassword(auth, email, password);
+            ui.authModal?.classList.add('hidden');
+        }
+    } catch (error) {
+        authMessage.textContent = error.message;
+    } finally {
+        pendingDisplayName = null;
+    }
+}
+
+async function handleResetPassword() {
+    const emailInput = document.getElementById('reset-password-email').value.trim();
+    const messageEl = document.getElementById('reset-password-message');
+    
+    if (!emailInput) {
+        messageEl.textContent = "Please enter an email address.";
+        messageEl.className = "text-sm mt-2 text-red-500 h-5";
+        return;
+    }
+
+    try {
+        await sendPasswordResetEmail(auth, emailInput);
+        messageEl.textContent = "Password reset email sent!";
+        messageEl.className = "text-sm mt-2 text-green-500 h-5";
+    } catch (error) {
+        messageEl.textContent = error.message;
+        messageEl.className = "text-sm mt-2 text-red-500 h-5";
+    }
+}
+
+function handleLogout() {
+    signOut(auth).then(() => {
+        navigate('home');
+    });
 }
 
 document.addEventListener('DOMContentLoaded', init);

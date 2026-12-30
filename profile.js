@@ -1,10 +1,25 @@
-import { state } from './script.js';
-import { ui } from './ui.js';
+import { state } from './stateManager.js';
+import { ui, createModal } from './ui.js';
 
-export function openProfileModal() {
-    if (!state.currentUser) return;
-    renderProfileStats(state.currentUser);
-    ui.profileModal.classList.remove('hidden');
+export async function openProfileModal(targetUserId = null) {
+    if (!state.currentUser && !targetUserId) return;
+    
+    let userData = state.currentUser;
+    
+    if (targetUserId && (!state.currentUser || targetUserId !== state.currentUser.uid)) {
+        const { getDoc, doc } = await import("https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js");
+        const { db } = await import('./firebase.js');
+        const userDoc = await getDoc(doc(db, "users", targetUserId));
+        if (userDoc.exists()) {
+            userData = { uid: targetUserId, ...userDoc.data() };
+        } else {
+            console.error("User not found");
+            return;
+        }
+    }
+    
+    if (!userData) return;
+    renderProfileStats(userData);
 }
 
 export function renderProfileStats(userData) {
@@ -29,7 +44,7 @@ export function renderProfileStats(userData) {
         favoriteMode = favoriteMode.charAt(0).toUpperCase() + favoriteMode.slice(1);
     }
 
-    ui.profileModal.innerHTML = `
+    createModal('profile-modal', `
         <div class="modal-content bg-gray-900 w-full max-w-2xl text-left relative border border-gray-700 shadow-2xl overflow-hidden">
             <div class="absolute top-0 left-0 w-full h-32 bg-gradient-to-r from-purple-600 to-blue-600 opacity-20"></div>
             
@@ -93,5 +108,5 @@ export function renderProfileStats(userData) {
                 </div>
             </div>
         </div>
-    `;
+    `);
 }
