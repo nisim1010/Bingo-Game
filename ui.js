@@ -499,7 +499,8 @@ export function openRulesModal(gameData) {
     }
 
     if (scoreOn) {
-        rows.push(['Normal Square Points', `${s.normalPoints} pts (+${Math.round(s.normalPoints * 0.5)} adjacent bonus)`]);
+        const adjExtra = Math.round(s.normalPoints * 0.5);
+        rows.push(['Normal Square Points', `${s.normalPoints} pts (+${adjExtra} extra per adjacent pair — clusters beat scattered squares)`]);
         rows.push(['BINGO Call Bonus', `+${s.bingoBonusPoints} pts`]);
     } else {
         rows.push(['Scoring', 'Hidden (Pure Race to Bingo)']);
