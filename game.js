@@ -2,18 +2,58 @@ import { doc, getDoc, setDoc, addDoc, collection, serverTimestamp, onSnapshot, u
 import { ref, listAll, deleteObject } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-storage.js";
 import { httpsCallable } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js";
 import { db, storage, functions } from './firebase.js';
-import { ui, showMessage, showToast, showView, openAuthModal, configureBoardLayout, resetGameUI, renderBingoCard, renderPlayerProgress, renderRarePhrases, renderActiveGamesList, renderWinnerModal, renderCallerUI, celebrateWin } from './ui.js';
+import { ui, showMessage, showToast, showView, openAuthModal, configureBoardLayout, resetGameUI, renderBingoCard, renderPlayerProgress, renderRarePhrases, renderSharedRares, renderActiveGamesList, renderWinnerModal, renderCallerUI, celebrateWin, setMobileViewTab } from './ui.js';
 import { state, registerListener, clearListener, clearGameListeners, navigate } from './stateManager.js';
 import { renderActiveClaims } from './jury.js';
+import { getGameSettings, getDefaultSettingsForMode, getDefaultMultiConditionMin, isScoreEnabled, normalizeVotingTimerSec, isAsyncVotingTimer, formatTimerLabel } from './gameSettings.js';
+import { migratePhraseSetsIfNeeded, saveRecentPhraseSet, renderCreateRecentPhraseSets, getLargestFittingGrid } from './phraseSets.js';
+
+const TIMER_UNIT_MULTIPLIERS = {
+    seconds: 1,
+    minutes: 60,
+    hours: 3600,
+    days: 86400
+};
+
+/**
+ * Unbiased Fisher-Yates shuffle returning a new shuffled copy.
+ */
+export function shuffleArray(items) {
+    const arr = Array.isArray(items) ? [...items] : [];
+    for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+}
+
+/**
+ * Pick `count` items from `pool`, preferring items NOT in `previousTexts`
+ * so consecutive rematches feel fresh whenever the pool has extras, and always reshuffled.
+ */
+function pickFreshRareSubset(pool, count, previousTexts = []) {
+    const cleanPool = (pool || []).map(p => String(p || '').trim()).filter(Boolean);
+    if (cleanPool.length === 0 || count <= 0) return [];
+    const prevSet = new Set((previousTexts || []).map(t => String(t || '').trim().toLowerCase()));
+    const fresh = shuffleArray(cleanPool.filter(p => !prevSet.has(p.toLowerCase())));
+    const reused = shuffleArray(cleanPool.filter(p => prevSet.has(p.toLowerCase())));
+    return [...fresh, ...reused].slice(0, count);
+}
 
 let pendingCellToggles = [];
 let isFlushingToggles = false;
 let localCardCache = null;
 let localMarkedCache = null;
+let multiConditionManuallyEdited = false;
 
 export function getPhrasesFromInput() {
     if (!ui.phrasesInput) return [];
     return ui.phrasesInput.value.split('\n').map(p => p.trim()).filter(p => p.length > 0);
+}
+
+export function getSharedRaresFromInput() {
+    if (!ui.sharedRaresInput) return [];
+    return ui.sharedRaresInput.value.split('\n').map(p => p.trim()).filter(p => p.length > 0);
 }
 
 export function getRarePhrasesFromInput() {
@@ -21,27 +61,210 @@ export function getRarePhrasesFromInput() {
     return ui.rarePhrasesInput.value.split('\n').map(p => p.trim()).filter(p => p.length > 0);
 }
 
+export function initCreateSettingsUI() {
+    const mode = state.gameMode || 'phrase';
+    const defaults = getDefaultSettingsForMode(mode, 5);
+    multiConditionManuallyEdited = false;
+
+    if (ui.settingGridSize) ui.settingGridSize.value = String(defaults.gridSize);
+    if (ui.settingWinCondition) ui.settingWinCondition.value = defaults.winCondition;
+    if (ui.settingJuryEnabled) ui.settingJuryEnabled.checked = defaults.juryEnabled;
+    if (ui.settingTimerEnabled) ui.settingTimerEnabled.checked = defaults.votingTimerSec > 0;
+    if (ui.settingTimerValue) ui.settingTimerValue.value = String(defaults.votingTimerSec || 75);
+    if (ui.settingTimerUnit) ui.settingTimerUnit.value = 'seconds';
+    if (ui.settingSharedRaresEnabled) ui.settingSharedRaresEnabled.checked = defaults.sharedRaresEnabled;
+    if (ui.settingSharedRareCount) ui.settingSharedRareCount.value = String(defaults.sharedRareCount);
+    if (ui.settingUltraRaresEnabled) ui.settingUltraRaresEnabled.checked = defaults.ultraRaresEnabled;
+    if (ui.settingUltraRareCount) ui.settingUltraRareCount.value = String(defaults.ultraRareCount);
+    if (ui.settingNormalPoints) ui.settingNormalPoints.value = String(defaults.normalPoints);
+    if (ui.settingSharedRarePoints) ui.settingSharedRarePoints.value = String(defaults.sharedRarePoints);
+    if (ui.settingUltraRarePoints) ui.settingUltraRarePoints.value = String(defaults.ultraRarePoints);
+    if (ui.settingBingoBonus) ui.settingBingoBonus.value = String(defaults.bingoBonusPoints);
+    if (ui.settingMultiConditionMin) ui.settingMultiConditionMin.value = String(defaults.multiConditionMin);
+    if (ui.settingVetoEnabled) ui.settingVetoEnabled.checked = defaults.vetoEnabled;
+    if (ui.phraseSetNameInput) ui.phraseSetNameInput.value = '';
+    if (ui.setLoadWarning) {
+        ui.setLoadWarning.classList.add('hidden');
+        ui.setLoadWarning.innerHTML = '';
+    }
+
+    syncCreateFormToSettings();
+    renderCreateRecentPhraseSets({ onUseSet: loadPhraseSetIntoCreateForm });
+}
+
+export function onCreateSettingsChanged(sourceId) {
+    if (sourceId === 'setting-multi-condition-min') {
+        multiConditionManuallyEdited = true;
+    } else if (sourceId === 'setting-grid-size' && !multiConditionManuallyEdited && ui.settingMultiConditionMin && ui.settingGridSize) {
+        const size = parseInt(ui.settingGridSize.value, 10) || 5;
+        ui.settingMultiConditionMin.value = String(getDefaultMultiConditionMin(size));
+    }
+    syncCreateFormToSettings();
+}
+
+export function readCreateSettings() {
+    const mode = state.gameMode || 'phrase';
+    const clampInt = (el, fallback, min, max) => {
+        const n = el ? parseInt(el.value, 10) : NaN;
+        if (!Number.isFinite(n)) return fallback;
+        return Math.max(min, Math.min(max, n));
+    };
+
+    const gridSize = clampInt(ui.settingGridSize, 5, 3, 7);
+    const maxSquares = gridSize * gridSize;
+    const winCondition = ui.settingWinCondition ? ui.settingWinCondition.value : (mode === 'classic' ? 'no_score' : 'first_bingo');
+    const juryEnabled = mode === 'classic' ? false : Boolean(ui.settingJuryEnabled?.checked);
+
+    let votingTimerSec = 0;
+    const timerOn = ui.settingTimerEnabled ? ui.settingTimerEnabled.checked : true;
+    if (timerOn) {
+        const rawVal = ui.settingTimerValue ? Number(ui.settingTimerValue.value) : 75;
+        const unit = ui.settingTimerUnit?.value || 'seconds';
+        const mult = TIMER_UNIT_MULTIPLIERS[unit] || 1;
+        const safeVal = Number.isFinite(rawVal) && rawVal > 0 ? rawVal : 1;
+        votingTimerSec = normalizeVotingTimerSec(Math.round(safeVal * mult), 75);
+    }
+    const sharedRaresEnabled = mode === 'phrase' ? Boolean(ui.settingSharedRaresEnabled?.checked) : false;
+    const sharedRareCount = clampInt(ui.settingSharedRareCount, 5, 1, 20);
+    const ultraRaresEnabled = mode === 'phrase' ? Boolean(ui.settingUltraRaresEnabled?.checked) : false;
+    const ultraRareCount = clampInt(ui.settingUltraRareCount, 5, 1, 20);
+    const normalPoints = clampInt(ui.settingNormalPoints, 100, 0, 10000);
+    const sharedRarePoints = clampInt(ui.settingSharedRarePoints, 200, 0, 10000);
+    const ultraRarePoints = clampInt(ui.settingUltraRarePoints, 300, 0, 10000);
+    const bingoBonusPoints = clampInt(ui.settingBingoBonus, 1000, 0, 100000);
+    const multiConditionMin = clampInt(ui.settingMultiConditionMin, getDefaultMultiConditionMin(gridSize), 0, maxSquares);
+    const vetoEnabled = ui.settingVetoEnabled ? Boolean(ui.settingVetoEnabled.checked) : true;
+
+    return {
+        gridSize,
+        sharedRaresEnabled,
+        sharedRareCount,
+        ultraRaresEnabled,
+        ultraRareCount,
+        juryEnabled,
+        votingTimerSec,
+        winCondition,
+        normalPoints,
+        sharedRarePoints,
+        ultraRarePoints,
+        bingoBonusPoints,
+        multiConditionMin,
+        vetoEnabled
+    };
+}
+
+export function syncCreateFormToSettings() {
+    const mode = state.gameMode || 'phrase';
+    const isSocial = mode === 'social';
+    const isClassic = mode === 'classic';
+    const isPhrase = !isSocial && !isClassic;
+    const s = readCreateSettings();
+    const scoreOn = isScoreEnabled(s);
+    const neededSquares = s.gridSize * s.gridSize;
+
+    // Show/hide settings groups by mode
+    ui.settingJuryGroup?.classList.toggle('hidden', isClassic);
+    ui.settingTimerRow?.classList.toggle('hidden', !s.juryEnabled);
+    const timerOn = ui.settingTimerEnabled ? ui.settingTimerEnabled.checked : true;
+    if (ui.settingTimerInputsWrap) {
+        ui.settingTimerInputsWrap.classList.toggle('opacity-40', !timerOn);
+        ui.settingTimerInputsWrap.classList.toggle('pointer-events-none', !timerOn);
+    }
+    if (ui.settingTimerValue) {
+        const unit = ui.settingTimerUnit?.value || 'seconds';
+        ui.settingTimerValue.min = unit === 'seconds' ? '10' : '1';
+        ui.settingTimerValue.max = unit === 'days' ? '365' : (unit === 'hours' ? '8760' : '9999');
+    }
+    if (ui.settingTimerHint) {
+        if (!timerOn) {
+            ui.settingTimerHint.textContent = 'No expiry — claims wait for jury votes.';
+        } else if (isAsyncVotingTimer(s.votingTimerSec)) {
+            ui.settingTimerHint.textContent = `Async (${formatTimerLabel(s.votingTimerSec)}) — offline players keep their vote until expiry.`;
+        } else {
+            ui.settingTimerHint.textContent = '';
+        }
+    }
+    ui.settingRaresGroup?.classList.toggle('hidden', !isPhrase);
+    ui.settingSharedRareCountWrap?.classList.toggle('hidden', !s.sharedRaresEnabled);
+    ui.settingUltraRareCountWrap?.classList.toggle('hidden', !s.ultraRaresEnabled);
+    ui.settingPointsGroup?.classList.toggle('hidden', !scoreOn);
+    ui.settingSharedPointsWrap?.classList.toggle('hidden', !(isPhrase && s.sharedRaresEnabled));
+    ui.settingUltraPointsWrap?.classList.toggle('hidden', !(isPhrase && s.ultraRaresEnabled));
+    ui.settingPredictionGroup?.classList.toggle('hidden', !isSocial);
+
+    if (ui.settingMultiConditionMin) {
+        ui.settingMultiConditionMin.max = String(neededSquares);
+        if (parseInt(ui.settingMultiConditionMin.value, 10) > neededSquares) {
+            ui.settingMultiConditionMin.value = String(neededSquares);
+        }
+    }
+
+    // Show/hide phrase input columns
+    const setVisibleFlex = (el, visible) => {
+        if (!el) return;
+        el.classList.toggle('hidden', !visible);
+        el.classList.toggle('flex', visible);
+    };
+
+    setVisibleFlex(ui.socialModeExplanation, isSocial);
+    setVisibleFlex(ui.commonPhrasesInputContainer, !isSocial);
+    setVisibleFlex(ui.sharedRaresInputContainer, isPhrase && s.sharedRaresEnabled);
+    setVisibleFlex(ui.rarePhrasesInputContainer, isPhrase && s.ultraRaresEnabled);
+    if (ui.phraseSetNameWrap) {
+        ui.phraseSetNameWrap.classList.toggle('hidden', isSocial);
+        ui.phraseSetNameWrap.classList.toggle('flex', !isSocial);
+    }
+
+    if (ui.commonPhrasesLabel) {
+        ui.commonPhrasesLabel.textContent = `Common Phrases (at least ${neededSquares} for ${s.gridSize}×${s.gridSize})`;
+    }
+    if (ui.sharedRaresLabel) {
+        ui.sharedRaresLabel.textContent = `Shared Rare Phrases (at least ${s.sharedRareCount})`;
+    }
+    if (ui.rarePhrasesLabel) {
+        ui.rarePhrasesLabel.textContent = `Ultra Rare Phrases (at least ${s.ultraRareCount})`;
+    }
+
+    updatePhraseCount();
+}
+
 export function updatePhraseCount() {
-    if (state.gameMode === 'social') return;
-    if (!ui.phrasesInput || !ui.rarePhrasesInput) return;
+    const mode = state.gameMode || 'phrase';
+    if (mode === 'social') {
+        if (ui.createGameBtn) ui.createGameBtn.disabled = false;
+        if (ui.errorMessage) ui.errorMessage.textContent = '';
+        return;
+    }
+    if (!ui.phrasesInput) return;
+
+    const s = readCreateSettings();
+    const neededCommon = s.gridSize * s.gridSize;
     const commonPhrases = getPhrasesFromInput();
+    const sharedRares = getSharedRaresFromInput();
     const rarePhrases = getRarePhrasesFromInput();
-    ui.phraseCount.textContent = `${commonPhrases.length} phrases`;
-    ui.rarePhraseCount.textContent = `${rarePhrases.length} phrases`;
 
-    const isCommonValid = commonPhrases.length >= 25;
-    const isRareValid = state.gameMode === 'classic' ? true : rarePhrases.length >= 5;
-    
-    ui.createGameBtn.disabled = !(isCommonValid && isRareValid);
+    if (ui.phraseCount) ui.phraseCount.textContent = `${commonPhrases.length} / ${neededCommon} phrases`;
+    if (ui.sharedRareCount) ui.sharedRareCount.textContent = `${sharedRares.length} / ${s.sharedRareCount} phrases`;
+    if (ui.rarePhraseCount) ui.rarePhraseCount.textContent = `${rarePhrases.length} / ${s.ultraRareCount} phrases`;
 
-    if (!isCommonValid && !isRareValid) {
-        ui.errorMessage.textContent = 'Need at least 25 common phrases and at least 5 rare phrases.';
-    } else if (!isCommonValid) {
-        ui.errorMessage.textContent = 'You need at least 25 common phrases.';
-    } else if (!isRareValid) {
-        ui.errorMessage.textContent = 'You need at least 5 rare phrases.';
-    } else {
-        ui.errorMessage.textContent = '';
+    const errors = [];
+    if (commonPhrases.length < neededCommon) {
+        errors.push(`at least ${neededCommon} common phrases`);
+    }
+    if (mode === 'phrase' && s.sharedRaresEnabled && sharedRares.length < s.sharedRareCount) {
+        errors.push(`at least ${s.sharedRareCount} shared rare phrases`);
+    }
+    if (mode === 'phrase' && s.ultraRaresEnabled && rarePhrases.length < s.ultraRareCount) {
+        errors.push(`at least ${s.ultraRareCount} ultra rare phrases`);
+    }
+
+    if (ui.createGameBtn) ui.createGameBtn.disabled = errors.length > 0;
+    if (ui.errorMessage) {
+        ui.errorMessage.textContent = errors.length > 0 ? `Need ${errors.join(', ')}.` : '';
+    }
+    if (errors.length === 0 && ui.setLoadWarning && !ui.setLoadWarning.classList.contains('hidden')) {
+        ui.setLoadWarning.classList.add('hidden');
+        ui.setLoadWarning.innerHTML = '';
     }
 }
 
@@ -54,16 +277,26 @@ export async function createNewGame() {
 
     const isClassic = state.gameMode === 'classic';
     const isSocial = state.gameMode === 'social';
+    const isPhrase = !isClassic && !isSocial;
+    const settings = readCreateSettings();
+    const neededCommon = settings.gridSize * settings.gridSize;
 
     let commonPhrases = [];
+    let sharedRaresRaw = [];
     let rarePhrasesRaw = [];
 
     if (!isSocial) {
         commonPhrases = getPhrasesFromInput();
+        sharedRaresRaw = getSharedRaresFromInput();
         rarePhrasesRaw = getRarePhrasesFromInput();
 
-        if (commonPhrases.length < 25 || (!isClassic && rarePhrasesRaw.length < 5)) {
-            showMessage("Invalid Phrases", "Please ensure you have at least 25 common phrases" + (isClassic ? "." : " and at least 5 rare phrases."));
+        const invalidCommon = commonPhrases.length < neededCommon;
+        const invalidShared = isPhrase && settings.sharedRaresEnabled && sharedRaresRaw.length < settings.sharedRareCount;
+        const invalidUltra = isPhrase && settings.ultraRaresEnabled && rarePhrasesRaw.length < settings.ultraRareCount;
+
+        if (invalidCommon || invalidShared || invalidUltra) {
+            updatePhraseCount();
+            showMessage("Invalid Phrases", ui.errorMessage?.textContent || "Please check your phrase counts.");
             return;
         }
     }
@@ -71,13 +304,24 @@ export async function createNewGame() {
     showView('loading');
 
     let rarePhrases = [];
-    if (!isClassic && !isSocial) {
-        const shuffledRare = [...rarePhrasesRaw].sort(() => 0.5 - Math.random());
-        const selectedRare = shuffledRare.slice(0, 5);
+    if (isPhrase && settings.ultraRaresEnabled) {
+        const selectedRare = shuffleArray(rarePhrasesRaw).slice(0, settings.ultraRareCount);
         rarePhrases = selectedRare.map(phrase => ({
             text: phrase,
             claimedBy: null,
-            claimedByName: null
+            claimedByName: null,
+            state: 'draft',
+            playerStates: {}
+        }));
+    }
+
+    let sharedRares = [];
+    if (isPhrase && settings.sharedRaresEnabled) {
+        const selectedShared = shuffleArray(sharedRaresRaw).slice(0, settings.sharedRareCount);
+        sharedRares = selectedShared.map(phrase => ({
+            text: phrase,
+            claimedBy: {},
+            playerStates: {}
         }));
     }
 
@@ -87,28 +331,45 @@ export async function createNewGame() {
         creatorId: creatorId,
         createdAt: serverTimestamp(),
         mode: state.gameMode,
+        settings: settings,
         winner: null,
         managers: [creatorId]
     };
 
     if (isSocial) {
         gameData.phase = 'drafting';
+        gameData.votingEnabled = settings.juryEnabled;
     } else {
         gameData.allPhrases = commonPhrases;
+        gameData.allRarePhrases = rarePhrasesRaw;
+        gameData.allSharedRares = sharedRaresRaw;
         gameData.rarePhrases = rarePhrases;
-        if (state.gameMode === 'phrase') {
-            gameData.votingEnabled = true;
+        gameData.sharedRares = sharedRares;
+        if (isPhrase) {
+            gameData.votingEnabled = settings.juryEnabled;
             gameData.phase = 'active'; // Skip drafting for phrase mode, go straight to active!
         }
     }
 
     if (isClassic) {
-        gameData.remainingItems = [...commonPhrases].sort(() => 0.5 - Math.random());
+        gameData.remainingItems = shuffleArray(commonPhrases);
         gameData.drawnItems = [];
     }
 
     try {
         const gameDocRef = await addDoc(collection(db, "activeGames"), gameData);
+
+        // Save/refresh this phrase set independently in the user's Recent Sets
+        if (!isSocial) {
+            saveRecentPhraseSet({
+                type: state.gameMode,
+                phrases: commonPhrases,
+                sharedRares: sharedRaresRaw,
+                ultraRares: rarePhrasesRaw,
+                gridSize: settings.gridSize,
+                name: ui.phraseSetNameInput?.value || ''
+            }).catch(() => {});
+        }
 
         state.gameId = gameDocRef.id;
         const newUrl = `${window.location.origin}${window.location.pathname}?game=${state.gameId}`;
@@ -246,12 +507,14 @@ export async function joinGame(pName, pId) {
 
         const playerRef = doc(db, `activeGames/${state.gameId}/players`, state.playerId);
         const playerDoc = await getDoc(playerRef);
+        const settings = getGameSettings(gameData);
+        const gridSize = settings.gridSize;
+        const initialMarkedCells = Array(gridSize).fill("F".repeat(gridSize));
 
         if (gameData.mode === 'social') {
             if (playerDoc.exists()) {
                 await updateDoc(playerRef, { playerName: pName, lastSeen: serverTimestamp() });
             } else {
-                const initialMarkedCells = Array(5).fill("FFFFF");
                 await setDoc(playerRef, {
                     playerName: pName,
                     customBoard: null,
@@ -261,13 +524,11 @@ export async function joinGame(pName, pId) {
                     lastSeen: serverTimestamp()
                 });
             }
-            ui.boardGridContainer.className = "grid grid-cols-1 lg:grid-cols-[200px_1fr_256px] gap-8 h-full";
             import('./social.js').then(s => s.initSocialGameFlow(gameData, playerDoc.exists() ? playerDoc.data() : null));
         } else {
             if (playerDoc.exists()) {
                 await updateDoc(playerRef, { playerName: pName, lastSeen: serverTimestamp() });
-                if (gameData.mode === 'phrase' && gameData.votingEnabled) {
-                    ui.boardGridContainer.className = "grid grid-cols-1 lg:grid-cols-[220px_200px_1fr_256px] gap-8 h-full";
+                if (gameData.mode === 'phrase' && settings.juryEnabled) {
                     import('./social.js').then(s => s.initSocialGameFlow(gameData, playerDoc.data()));
                 } else {
                     localCardCache = JSON.parse(playerDoc.data().card);
@@ -276,14 +537,13 @@ export async function joinGame(pName, pId) {
                     showView('board');
                 }
             } else {
-                const newCard = generateBingoCard(gameData.allPhrases);
-                const initialMarkedCells = Array(5).fill("FFFFF");
+                const newCard = generateBingoCard(gameData.allPhrases, gridSize);
                 
-                if (gameData.mode === 'phrase' && gameData.votingEnabled) {
+                if (gameData.mode === 'phrase' && settings.juryEnabled) {
                     let index = 0;
                     const customBoard = [];
-                    for (let row = 0; row < 5; row++) {
-                        for (let col = 0; col < 5; col++) {
+                    for (let row = 0; row < gridSize; row++) {
+                        for (let col = 0; col < gridSize; col++) {
                             customBoard.push({
                                 id: `sq_${index++}`,
                                 text: newCard[row][col],
@@ -335,29 +595,37 @@ export async function joinGame(pName, pId) {
     }
 }
 
-export function generateBingoCard(phrases) {
-    const shuffled = [...phrases].sort(() => 0.5 - Math.random());
-    const cardPhrases = shuffled.slice(0, 25);
+export function generateBingoCard(phrases, gridSize = 5) {
+    const total = gridSize * gridSize;
+    const cardPhrases = shuffleArray(phrases).slice(0, total);
     const card = [];
-    for (let i = 0; i < 5; i++) {
-        card.push(cardPhrases.slice(i * 5, i * 5 + 5));
+    for (let i = 0; i < gridSize; i++) {
+        card.push(cardPhrases.slice(i * gridSize, i * gridSize + gridSize));
     }
     return card;
 }
 
-export function calculateScore(markedCells) {
+export function calculateScore(markedCells, settings = null) {
+    if (!Array.isArray(markedCells) || markedCells.length === 0) return 0;
+    const gridSize = settings?.gridSize || markedCells.length;
+    const normalPoints = settings && !isScoreEnabled(settings)
+        ? 0
+        : (settings?.normalPoints !== undefined ? settings.normalPoints : 100);
+    if (normalPoints <= 0) return 0;
+    const adjBonus = Math.round(normalPoints * 0.5);
+
     let markedCount = 0;
     let connectionCount = 0;
-    for (let r = 0; r < 5; r++) {
-        for (let c = 0; c < 5; c++) {
-            if (markedCells[r][c] === 'T') {
+    for (let r = 0; r < gridSize; r++) {
+        for (let c = 0; c < gridSize; c++) {
+            if (markedCells[r] && markedCells[r][c] === 'T') {
                 markedCount++;
-                if (c < 4 && markedCells[r][c + 1] === 'T') connectionCount++;
-                if (r < 4 && markedCells[r + 1][c] === 'T') connectionCount++;
+                if (c < gridSize - 1 && markedCells[r][c + 1] === 'T') connectionCount++;
+                if (r < gridSize - 1 && markedCells[r + 1] && markedCells[r + 1][c] === 'T') connectionCount++;
             }
         }
     }
-    return (markedCount * 100) + (connectionCount * 50);
+    return (markedCount * normalPoints) + (connectionCount * adjBonus);
 }
 
 export async function toggleCell(row, col) {
@@ -421,15 +689,17 @@ export async function toggleCell(row, col) {
                     markedCells[r] = rowArr.join('');
                 }
 
-                const oldBoardScore = calculateScore(oldMarkedCells);
-                const newBoardScore = calculateScore(markedCells);
+                const gameSettings = getGameSettings(gameData);
+                const oldBoardScore = calculateScore(oldMarkedCells, gameSettings);
+                const newBoardScore = calculateScore(markedCells, gameSettings);
                 const scoreDelta = newBoardScore - oldBoardScore;
                 const currentTotalScore = playerDoc.data().score || 0;
 
-                transaction.update(playerRef, {
-                    markedCells,
-                    score: currentTotalScore + scoreDelta
-                });
+                const updatePayload = { markedCells };
+                if (isScoreEnabled(gameSettings)) {
+                    updatePayload.score = Math.max(0, currentTotalScore + scoreDelta);
+                }
+                transaction.update(playerRef, updatePayload);
             });
         }
     } catch (error) {
@@ -495,12 +765,14 @@ export async function playAgainRematch() {
             return;
         }
 
-        // Build fresh rematch game with the same mode & phrase set
+        // Build fresh rematch game with the same mode, settings & phrase set
         const mode = oldGameData.mode || 'phrase';
+        const oldSettings = getGameSettings(oldGameData);
         const rematchData = {
             creatorId: oldGameData.creatorId || state.currentUser.uid,
             createdAt: serverTimestamp(),
             mode,
+            settings: oldSettings,
             winner: null,
             managers: (oldGameData.managers && oldGameData.managers.length > 0)
                 ? oldGameData.managers
@@ -509,20 +781,47 @@ export async function playAgainRematch() {
 
         if (mode === 'social') {
             rematchData.phase = 'drafting';
+            rematchData.votingEnabled = oldSettings.juryEnabled;
         } else {
             const phrases = oldGameData.allPhrases || [];
             rematchData.allPhrases = phrases;
             if (mode === 'classic') {
                 rematchData.rarePhrases = [];
-                rematchData.remainingItems = [...phrases].sort(() => 0.5 - Math.random());
+                rematchData.sharedRares = [];
+                rematchData.remainingItems = shuffleArray(phrases);
                 rematchData.drawnItems = [];
             } else {
-                rematchData.rarePhrases = (oldGameData.rarePhrases || []).map(rp => ({
-                    text: rp.text,
+                const prevUltraTexts = (oldGameData.rarePhrases || []).map(rp => rp.text);
+                const ultraPool = Array.isArray(oldGameData.allRarePhrases) && oldGameData.allRarePhrases.length > 0
+                    ? oldGameData.allRarePhrases
+                    : prevUltraTexts;
+                const nextUltraTexts = oldSettings.ultraRaresEnabled
+                    ? pickFreshRareSubset(ultraPool, oldSettings.ultraRareCount, prevUltraTexts)
+                    : [];
+
+                const prevSharedTexts = (oldGameData.sharedRares || []).map(sr => sr.text);
+                const sharedPool = Array.isArray(oldGameData.allSharedRares) && oldGameData.allSharedRares.length > 0
+                    ? oldGameData.allSharedRares
+                    : prevSharedTexts;
+                const nextSharedTexts = oldSettings.sharedRaresEnabled
+                    ? pickFreshRareSubset(sharedPool, oldSettings.sharedRareCount, prevSharedTexts)
+                    : [];
+
+                rematchData.allRarePhrases = ultraPool;
+                rematchData.allSharedRares = sharedPool;
+                rematchData.rarePhrases = nextUltraTexts.map(text => ({
+                    text,
                     claimedBy: null,
-                    claimedByName: null
+                    claimedByName: null,
+                    state: 'draft',
+                    playerStates: {}
                 }));
-                rematchData.votingEnabled = oldGameData.votingEnabled !== false;
+                rematchData.sharedRares = nextSharedTexts.map(text => ({
+                    text,
+                    claimedBy: {},
+                    playerStates: {}
+                }));
+                rematchData.votingEnabled = oldSettings.juryEnabled;
                 rematchData.phase = 'active';
             }
         }
@@ -587,17 +886,22 @@ export async function checkBingo() {
 
     const playerData = playerDoc.data();
     const markedCells = playerData.markedCells;
+    const settings = getGameSettings(initialGameDoc.data());
+    const gridSize = settings.gridSize;
+    const fullRow = "T".repeat(gridSize);
     let hasBingo = false;
 
-    for (let i = 0; i < 5; i++) {
-        if (markedCells[i] === "TTTTT" || markedCells.every(row => row[i] === 'T')) {
-            hasBingo = true;
-            break;
+    if (Array.isArray(markedCells) && markedCells.length === gridSize) {
+        for (let i = 0; i < gridSize; i++) {
+            if (markedCells[i] === fullRow || markedCells.every(row => row && row[i] === 'T')) {
+                hasBingo = true;
+                break;
+            }
         }
-    }
-    if (!hasBingo) {
-        if (markedCells.every((r, i) => r[i] === 'T') || markedCells.every((r, i) => r[4 - i] === 'T')) {
-             hasBingo = true;
+        if (!hasBingo) {
+            if (markedCells.every((r, i) => r && r[i] === 'T') || markedCells.every((r, i) => r && r[(gridSize - 1) - i] === 'T')) {
+                 hasBingo = true;
+            }
         }
     }
     
@@ -615,11 +919,11 @@ export async function checkBingo() {
             // when the backend sets the winner!
         } catch (error) {
             console.error("Backend error declaring winner:", error);
-            showMessage("Error", "Could not record your Bingo securely.");
+            showMessage("Error", error.message || "Could not record your Bingo securely.");
             if (ui.bingoBtn) {
                 ui.bingoBtn.disabled = false;
                 ui.bingoBtn.classList.remove('opacity-50', 'cursor-not-allowed');
-                ui.bingoBtn.textContent = "Bingo!";
+                ui.bingoBtn.textContent = "BINGO!";
             }
         }
     } else {
@@ -628,7 +932,7 @@ export async function checkBingo() {
             ui.bingoBtn.disabled = false;
             ui.bingoBtn.classList.remove('opacity-50', 'cursor-not-allowed');
         }
-        showMessage("Not a Bingo!", "You don't have a valid 5-in-a-row.");
+        showMessage("Not a Bingo!", `You don't have a valid ${gridSize}-in-a-row.`);
     }
 }
 
@@ -652,146 +956,214 @@ export function startPresenceHeartbeat(gameId, playerId) {
 }
 
 export function listenForLeaderboardUpdates() {
+    clearListener('leaderboard');
     if (!ui.leaderboard) return;
-    state.leaderboardPermissionDenied = false;
-    const q = query(collection(db, "users"), orderBy("stats.gamesWon", "desc"));
-    registerListener('leaderboard', onSnapshot(q, (querySnapshot) => {
-        if (!ui.leaderboard) return;
-        state.leaderboardPermissionDenied = false;
-        const players = [];
-        querySnapshot.forEach((userDoc) => {
-            const data = userDoc.data();
-            if (data.stats && data.stats.gamesWon > 0) {
-                players.push({ id: userDoc.id, displayName: data.displayName, wins: data.stats.gamesWon });
-            }
-        });
-        state.leaderboardData = players;
+    if (!state.currentUser) {
+        state.friendsData = [];
         renderLeaderboard();
-    }, (error) => {
-        console.warn("Leaderboard listener error:", error.code || error.message);
-        state.leaderboardData = [];
-        state.leaderboardPermissionDenied = true;
-        clearListener('leaderboard');
-        renderLeaderboard();
-    }));
+        return;
+    }
+    renderLeaderboard();
+    import('./friends.js').then(f => {
+        f.refreshFriendsData().then(() => renderLeaderboard());
+    });
 }
 
 export function renderLeaderboard() {
     if (!ui.leaderboard) return;
     ui.leaderboard.innerHTML = '';
 
-    if (state.leaderboardPermissionDenied && !state.currentUser) {
-        ui.leaderboard.innerHTML = '<p class="text-gray-400 text-center py-4">Log in to view the leaderboard.</p>';
-        return;
-    }
-    
-    let players = state.leaderboardData || [];
-    
-    if (state.leaderboardMode === 'friends') {
-        const friendsList = state.friendsList || [];
-        const currentUserId = state.currentUser ? state.currentUser.uid : null;
-        players = players.filter(p => friendsList.includes(p.id) || p.id === currentUserId);
-    }
-    
-    if (players.length === 0) {
-        const emptyText = state.leaderboardMode === 'friends'
-            ? (state.currentUser ? 'No winners among your friends yet!' : 'Log in to see your friends leaderboard!')
-            : 'No winners yet!';
-        ui.leaderboard.innerHTML = `<p class="text-gray-500 text-center py-4">${emptyText}</p>`;
+    if (!state.currentUser) {
+        ui.leaderboard.innerHTML = '<p class="text-gray-400 text-center py-6">Log in to view the leaderboard.</p>';
         return;
     }
 
+    const currentUserId = state.currentUser.uid;
+    const myStats = state.currentUser.stats || {};
+    const playerMap = new Map();
+
+    playerMap.set(currentUserId, {
+        id: currentUserId,
+        displayName: state.currentUser.displayName || 'You',
+        wins: Number(myStats.gamesWon) || 0,
+        gamesPlayed: Number(myStats.gamesPlayed) || 0
+    });
+
+    (state.friendsData || []).forEach(friend => {
+        if (!friend || !friend.id || playerMap.has(friend.id)) return;
+        const fStats = friend.stats || {};
+        playerMap.set(friend.id, {
+            id: friend.id,
+            displayName: friend.displayName || 'Player',
+            wins: Number(fStats.gamesWon) || 0,
+            gamesPlayed: Number(fStats.gamesPlayed) || 0
+        });
+    });
+
+    const players = Array.from(playerMap.values());
+    const friendsList = Array.isArray(state.friendsList) ? state.friendsList : [];
+
+    // Tie-break: most wins -> most games played -> alphabetical
+    players.sort((a, b) => {
+        if (b.wins !== a.wins) return b.wins - a.wins;
+        if (b.gamesPlayed !== a.gamesPlayed) return b.gamesPlayed - a.gamesPlayed;
+        return (a.displayName || '').localeCompare(b.displayName || '', undefined, { sensitivity: 'base' });
+    });
+
     const fragment = document.createDocumentFragment();
-    players.forEach(player => {
+    players.forEach((player, idx) => {
+        const isMe = player.id === currentUserId;
         const entry = document.createElement('div');
-        entry.className = 'leaderboard-entry';
+        entry.className = isMe
+            ? 'leaderboard-entry items-center bg-blue-900/50 border border-blue-500/70 cursor-pointer hover:bg-blue-900/70'
+            : 'leaderboard-entry items-center cursor-pointer hover:bg-gray-700/70';
+
+        entry.onclick = () => {
+            import('./profile.js').then(m => m.openProfileModal(player.id));
+        };
+
+        const left = document.createElement('div');
+        left.className = 'flex items-center gap-2 min-w-0';
+
+        const rankEl = document.createElement('span');
+        rankEl.className = 'text-xs font-mono text-gray-400 w-6 shrink-0';
+        const medals = ['🥇', '🥈', '🥉'];
+        rankEl.textContent = (idx < 3 && player.wins > 0) ? medals[idx] : `#${idx + 1}`;
+        left.appendChild(rankEl);
+
         const nameEl = document.createElement('span');
-        nameEl.className = 'leaderboard-name';
+        nameEl.dir = 'auto';
+        nameEl.className = isMe ? 'font-bold text-white truncate' : 'text-gray-200 truncate';
         nameEl.textContent = player.displayName;
-        const scoreEl = document.createElement('span');
-        scoreEl.className = 'leaderboard-score';
-        scoreEl.textContent = player.wins;
-        entry.appendChild(nameEl);
-        entry.appendChild(scoreEl);
+        left.appendChild(nameEl);
+
+        if (isMe) {
+            const youBadge = document.createElement('span');
+            youBadge.className = 'text-[10px] bg-blue-600 text-white font-bold px-1.5 py-0.5 rounded shrink-0';
+            youBadge.textContent = 'You';
+            left.appendChild(youBadge);
+        }
+
+        const right = document.createElement('div');
+        right.className = 'text-right shrink-0 ml-2';
+
+        const winsEl = document.createElement('span');
+        winsEl.className = isMe ? 'font-bold text-amber-300 font-mono text-sm' : 'font-semibold text-blue-300 font-mono text-sm';
+        winsEl.textContent = `${player.wins} ${player.wins === 1 ? 'win' : 'wins'}`;
+        right.appendChild(winsEl);
+
+        const playedEl = document.createElement('span');
+        playedEl.className = 'block text-[10px] text-gray-400';
+        playedEl.textContent = `${player.gamesPlayed} played`;
+        right.appendChild(playedEl);
+
+        entry.appendChild(left);
+        entry.appendChild(right);
         fragment.appendChild(entry);
     });
+
+    if (friendsList.length === 0) {
+        const hint = document.createElement('p');
+        hint.className = 'text-xs text-gray-400 text-center pt-3';
+        hint.textContent = 'Add friends in the Friends tab to compete on the leaderboard!';
+        fragment.appendChild(hint);
+    }
+
     ui.leaderboard.appendChild(fragment);
 }
 
-export function listenForRecentGames() {
-    if (!ui.recentGames) return; 
-    const q = query(collection(db, "activeGames"), orderBy("createdAt", "desc"), limit(5));
-    registerListener('recentGames', onSnapshot(q, (snapshot) => {
-        if (!ui.recentGames) return;
-        ui.recentGames.innerHTML = '';
-        if (snapshot.empty) {
-            ui.recentGames.innerHTML = '<p class="text-gray-500 text-center py-4">No recent games found.</p>';
-            return;
+export function loadPhraseSetIntoCreateForm(set) {
+    if (!set || !ui.phrasesInput) return;
+    const settings = readCreateSettings();
+    const needed = settings.gridSize * settings.gridSize;
+    const phrases = Array.isArray(set.phrases) ? set.phrases : [];
+    const shared = Array.isArray(set.sharedRares) ? set.sharedRares : [];
+    const ultra = Array.isArray(set.ultraRares) ? set.ultraRares : [];
+
+    ui.phrasesInput.value = phrases.join('\n');
+    if (ui.phraseSetNameInput) {
+        ui.phraseSetNameInput.value = set.name || '';
+    }
+    if (ui.sharedRaresInput) {
+        ui.sharedRaresInput.value = shared.join('\n');
+    }
+    if (ui.rarePhrasesInput) {
+        ui.rarePhrasesInput.value = ultra.join('\n');
+    }
+
+    updatePhraseCount();
+
+    const warnings = [];
+    const count = phrases.length;
+    const bestFit = getLargestFittingGrid(count);
+
+    if (count < needed) {
+        warnings.push(`This set has <strong>${count}</strong> phrases, but <strong>${settings.gridSize}×${settings.gridSize}</strong> requires at least <strong>${needed}</strong>. Add <strong>${needed - count}</strong> more phrase${needed - count === 1 ? '' : 's'} or switch grid size.`);
+    }
+
+    if (state.gameMode === 'phrase') {
+        if (settings.sharedRaresEnabled && shared.length < settings.sharedRareCount) {
+            warnings.push(`Shared Rares loaded: ${shared.length}/${settings.sharedRareCount} (add ${settings.sharedRareCount - shared.length} more).`);
         }
-        const fragment = document.createDocumentFragment();
-        let validCount = 0;
-        snapshot.forEach((gameDoc) => {
-            const gameData = gameDoc.data();
-            if (!Array.isArray(gameData.allPhrases) || gameData.allPhrases.length === 0) return;
-            validCount++;
-            const entry = document.createElement('div');
-            entry.className = 'bg-gray-700 p-3 rounded-md mb-2 flex justify-between items-center gap-2';
+        if (settings.ultraRaresEnabled && ultra.length < settings.ultraRareCount) {
+            warnings.push(`Ultra Rares loaded: ${ultra.length}/${settings.ultraRareCount} (add ${settings.ultraRareCount - ultra.length} more).`);
+        }
+    }
 
-            const sampleText = gameData.allPhrases.slice(0, 5).join(' ');
-            const hasHebrew = /[\u0590-\u05FF]/.test(sampleText);
-            const hasLatin = /[A-Za-z]/.test(sampleText);
-            const langLabel = hasHebrew && hasLatin ? 'HE/EN' : (hasHebrew ? 'HE' : 'EN');
-            const langColor = hasHebrew ? 'bg-purple-600' : 'bg-emerald-600';
-
-            const infoDiv = document.createElement('div');
-            infoDiv.className = 'min-w-0 flex-1';
-
-            const topRow = document.createElement('div');
-            topRow.className = 'flex items-center gap-2';
-            const badge = document.createElement('span');
-            badge.className = `${langColor} text-white text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0`;
-            badge.textContent = langLabel;
-            const dateEl = document.createElement('span');
-            dateEl.className = 'text-xs text-gray-400 truncate';
-            dateEl.textContent = gameData.createdAt?.toDate().toLocaleDateString() || 'Recent Game';
-            topRow.appendChild(badge);
-            topRow.appendChild(dateEl);
-
-            const previewEl = document.createElement('p');
-            previewEl.className = 'text-xs text-gray-200 truncate mt-1';
-            previewEl.textContent = gameData.allPhrases.slice(0, 3).join(', ');
-
-            infoDiv.appendChild(topRow);
-            infoDiv.appendChild(previewEl);
-
-            const useBtn = document.createElement('button');
-            useBtn.className = 'bg-blue-600 text-white text-xs font-bold py-1 px-3 rounded hover:bg-blue-700 shrink-0';
-            useBtn.textContent = 'Use';
-            useBtn.onclick = () => {
-                ui.phrasesInput.value = gameData.allPhrases.join('\n');
-                if(gameData.rarePhrases) {
-                    ui.rarePhrasesInput.value = gameData.rarePhrases.map(p => p.text).join('\n');
-                }
-                updatePhraseCount();
-                window.scrollTo(0, 0); 
-            };
-            entry.appendChild(infoDiv);
-            entry.appendChild(useBtn);
-            fragment.appendChild(entry);
-        });
-        if (validCount === 0) {
-            ui.recentGames.innerHTML = '<p class="text-gray-500 text-center py-4">No recent phrase sets found.</p>';
+    if (ui.setLoadWarning) {
+        if (warnings.length === 0) {
+            ui.setLoadWarning.classList.add('hidden');
+            ui.setLoadWarning.innerHTML = '';
+            showToast(`Loaded set (${count} phrases).`, 'success', 2500);
         } else {
-            ui.recentGames.appendChild(fragment);
+            ui.setLoadWarning.innerHTML = '';
+            const msgDiv = document.createElement('div');
+            msgDiv.className = 'space-y-1';
+            msgDiv.innerHTML = warnings.map(w => `<p>⚠️ ${w}</p>`).join('');
+            ui.setLoadWarning.appendChild(msgDiv);
+
+            const btnRow = document.createElement('div');
+            btnRow.className = 'flex flex-wrap items-center gap-2 mt-2.5';
+
+            if (count < needed && bestFit && bestFit !== settings.gridSize) {
+                const resizeBtn = document.createElement('button');
+                resizeBtn.type = 'button';
+                resizeBtn.className = 'bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold py-1 px-3 rounded transition';
+                resizeBtn.textContent = `Switch Grid to ${bestFit}×${bestFit}`;
+                resizeBtn.onclick = () => {
+                    if (ui.settingGridSize) {
+                        ui.settingGridSize.value = String(bestFit);
+                        onCreateSettingsChanged('setting-grid-size');
+                    }
+                    ui.setLoadWarning.classList.add('hidden');
+                    showToast(`Grid resized to ${bestFit}×${bestFit}.`, 'info', 2500);
+                };
+                btnRow.appendChild(resizeBtn);
+            }
+
+            const dismissBtn = document.createElement('button');
+            dismissBtn.type = 'button';
+            dismissBtn.className = 'bg-gray-700 hover:bg-gray-600 text-gray-200 text-xs font-semibold py-1 px-3 rounded transition';
+            dismissBtn.textContent = 'Dismiss (I\'ll add more)';
+            dismissBtn.onclick = () => {
+                ui.setLoadWarning.classList.add('hidden');
+            };
+            btnRow.appendChild(dismissBtn);
+
+            ui.setLoadWarning.appendChild(btnRow);
+            ui.setLoadWarning.classList.remove('hidden');
         }
-    }, (error) => {
-        console.warn("Error fetching recent games:", error.code || error.message);
-        if (ui.recentGames) {
-            ui.recentGames.innerHTML = state.currentUser
-                ? '<p class="text-red-500 text-center py-4">Could not load games.</p>'
-                : '<p class="text-gray-500 text-center py-4">Log in to load recent phrase sets.</p>';
-        }
-    }));
+    }
+
+    // On mobile, switch from Recent Sets tab straight back to Phrases so loaded phrases & warnings are visible immediately
+    if (window.matchMedia('(max-width: 1023px)').matches) {
+        setMobileViewTab('create', 'phrases');
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+export function listenForRecentGames() {
+    renderCreateRecentPhraseSets({ onUseSet: loadPhraseSetIntoCreateForm });
 }
 
 export function listenForGameUpdates(id) {
@@ -834,9 +1206,14 @@ export function listenForGameUpdates(id) {
             if (!ui.winnerModal || ui.winnerModal.classList.contains('hidden')) {
                 if (localCardCache && localMarkedCache) {
                     renderBingoCard(localCardCache, localMarkedCache, toggleCell, gameData);
+                } else {
+                    const me = state.currentPlayers?.find(p => p.id === state.playerId);
+                    if (me && me.customBoard) {
+                        import('./social.js').then(s => s.renderSocialBoard(me));
+                    }
                 }
                 celebrateWin();
-                renderWinnerModal(gameData.winner);
+                renderWinnerModal(gameData);
             }
             if (state.unsubscribe.players) {
                 state.unsubscribe.players();
@@ -844,6 +1221,7 @@ export function listenForGameUpdates(id) {
             }
         }
         
+        const gameSettings = getGameSettings(gameData);
         if (gameData.mode === 'social') {
             const playerRef = doc(db, `activeGames/${id}/players`, state.playerId);
             getDoc(playerRef).then(pDoc => {
@@ -867,18 +1245,34 @@ export function listenForGameUpdates(id) {
                     }
                 });
             }
-        } else if (gameData.rarePhrases) {
+        } else if (gameData.mode === 'phrase') {
             import('./jury.js').then(j => {
-                const onClaim = gameData.votingEnabled ? (idx) => j.openEvidenceModal(idx, true) : claimRarePhrase;
-                const onUnclaim = gameData.votingEnabled ? null : unclaimRarePhrase;
-                renderRarePhrases(gameData.rarePhrases, state.playerId, onClaim, onUnclaim, gameData.votingEnabled);
+                if (gameSettings.sharedRaresEnabled && Array.isArray(gameData.sharedRares)) {
+                    const onClaimShared = gameSettings.juryEnabled
+                        ? (idx) => j.openEvidenceModal(idx, true, 'shared')
+                        : (idx) => claimRarePhrase(idx, 'shared');
+                    const onUnclaimShared = gameSettings.juryEnabled
+                        ? null
+                        : (idx) => unclaimRarePhrase(idx, 'shared');
+                    renderSharedRares(gameData.sharedRares, state.playerId, onClaimShared, onUnclaimShared, gameSettings.juryEnabled);
+                }
+                if (gameSettings.ultraRaresEnabled && Array.isArray(gameData.rarePhrases)) {
+                    const onClaimUltra = gameSettings.juryEnabled
+                        ? (idx) => j.openEvidenceModal(idx, true, 'ultra')
+                        : (idx) => claimRarePhrase(idx, 'ultra');
+                    const onUnclaimUltra = gameSettings.juryEnabled
+                        ? null
+                        : (idx) => unclaimRarePhrase(idx, 'ultra');
+                    renderRarePhrases(gameData.rarePhrases, state.playerId, onClaimUltra, onUnclaimUltra, gameSettings.juryEnabled);
+                }
             });
         }
         
-        // Re-render player progress to reflect potential manager promotions
+        // Re-render player progress to reflect potential manager promotions / chat mutes
         if (state.currentPlayers && state.currentPlayers.length > 0) {
             renderPlayerProgress(state.currentPlayers, state.playerId, gameData);
         }
+        import('./chat.js').then(c => c.refreshGameChatState());
     }));
 }
 
@@ -911,9 +1305,23 @@ export function listenForPlayerUpdates(id) {
         state.currentPlayers = players;
         renderPlayerProgress(players, state.playerId, state.currentGameData);
         
-        // Re-render claims to reflect updated jury sizes
+        // Re-render claims & rares to reflect updated jury sizes / 3-player steal eligibility
         if (state.activeClaims) {
             renderActiveClaims([...state.activeClaims]);
+        }
+        if (state.currentGameData && state.currentGameData.mode === 'phrase') {
+            const gSettings = getGameSettings(state.currentGameData);
+            if (gSettings.ultraRaresEnabled && Array.isArray(state.currentGameData.rarePhrases)) {
+                import('./jury.js').then(j => {
+                    const onClaimUltra = gSettings.juryEnabled
+                        ? (idx) => j.openEvidenceModal(idx, true, 'ultra')
+                        : (idx) => claimRarePhrase(idx, 'ultra');
+                    const onUnclaimUltra = gSettings.juryEnabled
+                        ? null
+                        : (idx) => unclaimRarePhrase(idx, 'ultra');
+                    renderRarePhrases(state.currentGameData.rarePhrases, state.playerId, onClaimUltra, onUnclaimUltra, gSettings.juryEnabled);
+                });
+            }
         }
 
         const currentPlayer = players.find(p => p.id === state.playerId);
@@ -957,9 +1365,10 @@ export function listenForPlayerUpdates(id) {
         }
 
         if (currentPlayer && state.currentGameData) {
-            const isSocialLogic = state.currentGameData.mode === 'social' || (state.currentGameData.mode === 'phrase' && state.currentGameData.votingEnabled);
+            const curSettings = getGameSettings(state.currentGameData);
+            const isCustomBoardMode = state.currentGameData.mode === 'social' || (state.currentGameData.mode === 'phrase' && curSettings.juryEnabled);
             
-            if (!isSocialLogic) {
+            if (!isCustomBoardMode) {
                 const markedCellsData = currentPlayer.markedCells;
                 if (markedCellsData && !isFlushingToggles && pendingCellToggles.length === 0) {
                     const currentMarkedCellsStr = markedCellsData.join('');
@@ -991,27 +1400,27 @@ export function listenForPlayerUpdates(id) {
     }));
 }
 
-export async function claimRarePhrase(index) {
+export async function claimRarePhrase(index, rareTier = 'ultra') {
     try {
         const claimReq = httpsCallable(functions, 'claimRarePhrase');
-        await claimReq({ gameId: state.gameId, index: index });
+        await claimReq({ gameId: state.gameId, index: index, rareTier });
     } catch (error) {
         console.error("Failed to claim rare phrase:", error);
-        if (error.message.includes('already claimed')) {
-             showMessage("Too Late!", "Someone else just claimed that rare phrase.");
+        if (error.message && error.message.includes('already claimed')) {
+             showMessage("Already Claimed", "You have already claimed this phrase.");
         } else {
-             showMessage("Error", "Could not claim the phrase. Please try again.");
+             showMessage("Error", error.message || "Could not claim the phrase. Please try again.");
         }
     }
 }
 
-export async function unclaimRarePhrase(index) {
+export async function unclaimRarePhrase(index, rareTier = 'ultra') {
     try {
         const unclaimReq = httpsCallable(functions, 'unclaimRarePhrase');
-        await unclaimReq({ gameId: state.gameId, index: index });
+        await unclaimReq({ gameId: state.gameId, index: index, rareTier });
     } catch (error) {
         console.error("Failed to unclaim rare phrase:", error);
-        showMessage("Error", "Could not unclaim the phrase. Please try again.");
+        showMessage("Error", error.message || "Could not unclaim the phrase. Please try again.");
     }
 }
 
@@ -1025,6 +1434,13 @@ export function listenForUserUpdates(uid) {
                 if (ui.userDisplayName && data.displayName) {
                     ui.userDisplayName.textContent = data.displayName;
                 }
+            }
+            state.userPhraseSets = Array.isArray(data.phraseSets) ? data.phraseSets : [];
+            migratePhraseSetsIfNeeded(uid, data);
+            renderCreateRecentPhraseSets({ onUseSet: loadPhraseSetIntoCreateForm });
+            renderLeaderboard();
+            if (ui.draftGameView && !ui.draftGameView.classList.contains('hidden')) {
+                import('./social.js').then(s => s.refreshDraftSavedSets());
             }
             renderActiveGamesList(data.activeGames || []);
         }

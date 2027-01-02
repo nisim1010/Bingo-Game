@@ -4,6 +4,7 @@ import { ref, uploadBytes, getDownloadURL, deleteObject } from "https://www.gsta
 import { httpsCallable } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js";
 import { state, registerListener, clearListener } from './stateManager.js';
 import { ui, showMessage, showToast, openImageLightbox, updateTabNotification, playNotificationSound } from './ui.js';
+import { getGameSettings, isScoreEnabled, formatTimerLabel, formatCountdownDuration, isAsyncVotingTimer } from './gameSettings.js';
 
 export const VOTING_DURATION_MS = 75000;
 const OFFLINE_THRESHOLD_MS = 60000;
@@ -175,29 +176,39 @@ function ensureEvidencePasteAndDropListeners() {
     }
 }
 
-export function openEvidenceModal(squareIndex, isRare = false) {
+export function openEvidenceModal(squareIndex, isRare = false, rareTier = 'ultra') {
     if (!state.currentGameData) return;
     if (state.currentGameData.winner) {
         showMessage("Game Over", "This game has already ended.");
         return;
     }
-    const sq = isRare
-        ? state.currentGameData.rarePhrases[squareIndex]
-        : state.currentPlayers.find(p => p.id === state.playerId)?.customBoard[squareIndex];
+    let sq = null;
+    if (isRare) {
+        sq = rareTier === 'shared'
+            ? state.currentGameData.sharedRares?.[squareIndex]
+            : state.currentGameData.rarePhrases?.[squareIndex];
+    } else {
+        sq = state.currentPlayers.find(p => p.id === state.playerId)?.customBoard?.[squareIndex];
+    }
     if (!sq) return;
 
     ensureEvidencePasteAndDropListeners();
     evidenceModalSessionId++;
     const currentSession = evidenceModalSessionId;
 
-    ui.evidenceSquareText.textContent = sq.text;
-    if (sq.appealCount > 0) {
-        const attemptsLeft = 3 - sq.appealCount;
+    const tierLabel = isRare ? (rareTier === 'shared' ? '[Shared Rare] ' : '[Ultra Rare] ') : '';
+    ui.evidenceSquareText.textContent = `${tierLabel}${sq.text}`;
+    const attemptsUsed = isRare
+        ? ((sq.playerStates && sq.playerStates[state.playerId]) || 0)
+        : (sq.appealCount || 0);
+    if (attemptsUsed > 0) {
+        const attemptsLeft = Math.max(0, 3 - attemptsUsed);
         ui.evidenceSquareText.innerHTML += `<br><span class="text-red-400 text-xs">Appeals remaining: ${attemptsLeft}</span>`;
     }
 
     ui.evidenceSquareIndex.value = squareIndex;
     ui.evidenceSquareIndex.dataset.isRare = isRare ? "true" : "false";
+    ui.evidenceSquareIndex.dataset.rareTier = isRare ? rareTier : "";
     ui.evidenceInput.value = '';
     setUploadStatus('');
 
@@ -253,20 +264,33 @@ export function renderEvidencePreviews() {
 }
 
 function getClaimTiming(claim) {
-    const durationMs = claim.votingDurationMs || VOTING_DURATION_MS;
+    const settings = getGameSettings(state.currentGameData);
+    const durationMs = settings.votingTimerSec > 0
+        ? settings.votingTimerSec * 1000
+        : (claim.votingDurationMs > 0 ? claim.votingDurationMs : 0);
+    if (!durationMs || durationMs <= 0) {
+        return { noTimer: true, durationMs: 0, remainingMs: Infinity, remainingSec: null, pct: 100 };
+    }
+    const expiresMs = claim.expiresAt && typeof claim.expiresAt.toMillis === 'function'
+        ? claim.expiresAt.toMillis()
+        : null;
     const createdMs = claim.createdAt && claim.createdAt.toMillis
         ? claim.createdAt.toMillis()
         : (claim.clientCreatedAt || Date.now());
-    const remainingMs = Math.min(durationMs, Math.max(0, (createdMs + durationMs) - Date.now()));
+    const targetEndMs = expiresMs || (createdMs + durationMs);
+    const remainingMs = Math.min(durationMs, Math.max(0, targetEndMs - Date.now()));
     const remainingSec = Math.ceil(remainingMs / 1000);
     const pct = Math.max(0, Math.min(100, (remainingMs / durationMs) * 100));
-    return { durationMs, remainingMs, remainingSec, pct };
+    return { noTimer: false, durationMs, remainingMs, remainingSec, pct };
 }
 
 function getEligibleVoterInfo(claim) {
     const players = state.currentPlayers || [];
     const votes = claim.votes || {};
-    const isStealAttempt = claim.isRare && state.currentGameData?.rarePhrases?.[claim.squareIndex]?.state === 'claimed';
+    const settings = getGameSettings(state.currentGameData);
+    const asyncMode = isAsyncVotingTimer(settings.votingTimerSec);
+    const isUltraTier = claim.isRare && (claim.rareTier || 'ultra') === 'ultra';
+    const isStealAttempt = isUltraTier && state.currentGameData?.rarePhrases?.[claim.squareIndex]?.state === 'claimed';
     const defendingOwnerId = isStealAttempt ? state.currentGameData.rarePhrases[claim.squareIndex].claimedBy : null;
     const nowMs = Date.now();
 
@@ -278,7 +302,7 @@ function getEligibleVoterInfo(claim) {
         if (p.id === claim.playerId || p.id === defendingOwnerId) return;
         const alreadyVoted = votes[p.id] !== undefined;
         const lastSeenMs = p.lastSeen && p.lastSeen.toMillis ? p.lastSeen.toMillis() : null;
-        const isOnline = !lastSeenMs || (nowMs - lastSeenMs) <= OFFLINE_THRESHOLD_MS;
+        const isOnline = asyncMode || !lastSeenMs || (nowMs - lastSeenMs) <= OFFLINE_THRESHOLD_MS;
 
         if (alreadyVoted || isOnline) {
             eligible.push(p);
@@ -299,19 +323,22 @@ function getEligibleVoterInfo(claim) {
 function canCurrentUserVote(claim) {
     if (!state.playerId || claim.playerId === state.playerId) return false;
     if (claim.votes && claim.votes[state.playerId] !== undefined) return false;
-    if (claim.isRare && state.currentGameData?.rarePhrases?.[claim.squareIndex]?.claimedBy === state.playerId) {
+    const isUltraTier = claim.isRare && (claim.rareTier || 'ultra') === 'ultra';
+    if (isUltraTier && state.currentGameData?.rarePhrases?.[claim.squareIndex]?.claimedBy === state.playerId) {
         return false;
     }
     return true;
 }
 
-export async function showClaimStats(squareIndex, sq, isRare = false, forcePending = false) {
+export async function showClaimStats(squareIndex, sq, isRare = false, forcePending = false, rareTier = 'ultra') {
     try {
         const targetStatus = forcePending ? 'pending' : (sq.state === 'claimed' ? 'approved' : 'pending');
         const claimsRef = collection(db, `activeGames/${state.gameId}/claims`);
         let q;
         if (isRare) {
-            if (targetStatus === 'pending') {
+            if (rareTier === 'shared') {
+                q = query(claimsRef, where("playerId", "==", state.playerId), where("squareIndex", "==", squareIndex), where("isRare", "==", true), where("status", "==", targetStatus));
+            } else if (targetStatus === 'pending') {
                 q = query(claimsRef, where("playerId", "==", state.playerId), where("squareIndex", "==", squareIndex), where("isRare", "==", true), where("status", "==", "pending"));
             } else {
                 q = query(claimsRef, where("squareIndex", "==", squareIndex), where("isRare", "==", true), where("status", "==", "approved"));
@@ -321,13 +348,16 @@ export async function showClaimStats(squareIndex, sq, isRare = false, forcePendi
         }
 
         const snapshot = await getDocs(q);
+        const matchedDoc = isRare
+            ? snapshot.docs.find(d => (d.data().rareTier || 'ultra') === rareTier)
+            : snapshot.docs[0];
 
-        if (snapshot.empty) {
+        if (!matchedDoc) {
             showMessage("Claim Stats", "No claim record found for this square.");
             return;
         }
 
-        const claim = snapshot.docs[0].data();
+        const claim = matchedDoc.data();
         const votes = claim.votes || {};
 
         let approvals = 0;
@@ -343,8 +373,9 @@ export async function showClaimStats(squareIndex, sq, isRare = false, forcePendi
         if (targetStatus === 'pending') {
             const voterInfo = getEligibleVoterInfo(claim);
             const remainingVotes = Math.max(0, voterInfo.jurySize - (approvals + denials));
-            const { remainingSec } = getClaimTiming(claim);
-            timerHtml = `<p class="text-sm text-amber-300 mb-3">⏱️ Time remaining: <strong>${remainingSec}s</strong>${voterInfo.waitingOn.length ? ` · Waiting on: ${voterInfo.waitingOn.join(', ')}` : ''}</p>`;
+            const { noTimer, remainingMs } = getClaimTiming(claim);
+            const timeLabel = noTimer ? 'No timer (waits for votes)' : `<strong>${formatCountdownDuration(remainingMs)}</strong>`;
+            timerHtml = `<p class="text-sm text-amber-300 mb-3">⏱️ Time remaining: ${timeLabel}${voterInfo.waitingOn.length ? ` · Waiting on: ${voterInfo.waitingOn.join(', ')}` : ''}</p>`;
             thirdBoxHtml = `
                 <div class="bg-gray-700 p-2 rounded text-gray-300">
                     <span class="block text-2xl font-bold">${remainingVotes}</span> Remaining
@@ -392,7 +423,7 @@ export async function showClaimStats(squareIndex, sq, isRare = false, forcePendi
                 withdrawBtn.onclick = () => {
                     withdrawBtn.disabled = true;
                     withdrawBtn.textContent = 'Withdrawing...';
-                    withdrawClaim(snapshot.docs[0].id, squareIndex, isRare);
+                    withdrawClaim(matchedDoc.id, squareIndex, isRare, rareTier);
                 };
             }
         }
@@ -415,7 +446,23 @@ export async function submitEvidence() {
     const evidence = ui.evidenceInput.value.trim();
     const squareIndex = parseInt(ui.evidenceSquareIndex.value, 10);
     const isRare = ui.evidenceSquareIndex.dataset.isRare === "true";
+    const rareTier = isRare ? (ui.evidenceSquareIndex.dataset.rareTier || 'ultra') : null;
     let files = [...selectedEvidenceFiles];
+
+    if (isRare && rareTier === 'shared') {
+        const sr = state.currentGameData?.sharedRares?.[squareIndex];
+        if (sr?.claimedBy && sr.claimedBy[state.playerId]) {
+            setUploadStatus("You have already claimed this Shared Rare.", true);
+            return;
+        }
+        const alreadyPending = (state.activeClaims || []).some(c =>
+            c.playerId === state.playerId && c.squareIndex === squareIndex && c.isRare && c.rareTier === 'shared'
+        );
+        if (alreadyPending) {
+            setUploadStatus("You already have a pending claim for this Shared Rare.", true);
+            return;
+        }
+    }
 
     if (files.length === 0 && ui.evidenceImageInput && ui.evidenceImageInput.files.length > 0) {
         const picked = Array.from(ui.evidenceImageInput.files);
@@ -462,38 +509,17 @@ export async function submitEvidence() {
         setUploadStatus('Saving claim...');
         ui.submitEvidenceBtn.textContent = 'Submitting...';
 
-        await setDoc(claimRef, {
-            playerId: state.playerId,
-            playerName: state.currentPlayers.find(p => p.id === state.playerId)?.playerName || 'Unknown',
-            squareIndex: squareIndex,
-            isRare: isRare,
-            evidence: evidence,
-            evidenceImages: evidenceImages,
-            status: 'pending',
-            votes: {},
-            votingDurationMs: VOTING_DURATION_MS,
-            clientCreatedAt: Date.now(),
-            createdAt: serverTimestamp()
+        const gameSettings = getGameSettings(state.currentGameData);
+        const submitClaimFn = httpsCallable(functions, 'submitClaim');
+        await submitClaimFn({
+            gameId: state.gameId,
+            claimId: claimRef.id,
+            squareIndex,
+            isRare,
+            rareTier,
+            evidence,
+            evidenceImages
         });
-
-        if (!isRare) {
-            const playerRef = doc(db, `activeGames/${state.gameId}/players`, state.playerId);
-            const pDoc = state.currentPlayers.find(p => p.id === state.playerId);
-            const customBoard = [...pDoc.customBoard];
-            customBoard[squareIndex].state = 'pending_claim';
-            customBoard[squareIndex].claimId = claimRef.id;
-            await updateDoc(playerRef, { customBoard });
-        } else {
-            const gameRef = doc(db, `activeGames`, state.gameId);
-            const gDoc = await getDoc(gameRef);
-            if (gDoc.exists()) {
-                const rarePhrases = [...gDoc.data().rarePhrases];
-                if (rarePhrases[squareIndex].state !== 'claimed') {
-                    rarePhrases[squareIndex].state = 'pending_claim';
-                    await updateDoc(gameRef, { rarePhrases });
-                }
-            }
-        }
 
         ui.evidenceModal.classList.add('hidden');
         evidenceModalSessionId++;
@@ -501,7 +527,12 @@ export async function submitEvidence() {
         setUploadStatus('');
         if (ui.evidenceImageInput) ui.evidenceImageInput.value = '';
         renderEvidencePreviews();
-        showToast("Claim submitted! The jury has 75 seconds to vote.", "info");
+        showToast(
+            gameSettings.votingTimerSec > 0
+                ? `Claim submitted! The jury has ${formatTimerLabel(gameSettings.votingTimerSec)} to vote.`
+                : "Claim submitted! Waiting for jury votes (no timer).",
+            "info"
+        );
     } catch (e) {
         console.error(e);
         setUploadStatus("Failed to submit claim. Please try again.", true);
@@ -529,7 +560,10 @@ function listenForMyClaimResolutions(gameId) {
 
             if (!initialLoad && prevStatus === 'pending' && data.status !== 'pending') {
                 let sqText = 'your square';
-                if (data.isRare && state.currentGameData?.rarePhrases?.[data.squareIndex]) {
+                const tier = data.isRare ? (data.rareTier || 'ultra') : null;
+                if (tier === 'shared' && state.currentGameData?.sharedRares?.[data.squareIndex]) {
+                    sqText = `"${state.currentGameData.sharedRares[data.squareIndex].text}"`;
+                } else if (tier === 'ultra' && state.currentGameData?.rarePhrases?.[data.squareIndex]) {
                     sqText = `"${state.currentGameData.rarePhrases[data.squareIndex].text}"`;
                 } else {
                     const me = state.currentPlayers?.find(p => p.id === state.playerId);
@@ -538,8 +572,11 @@ function listenForMyClaimResolutions(gameId) {
                     }
                 }
 
+                const curSettings = getGameSettings(state.currentGameData);
+                const tierPts = tier === 'shared' ? curSettings.sharedRarePoints : curSettings.ultraRarePoints;
+                const ptsSuffix = (data.isRare && isScoreEnabled(curSettings)) ? ` (+${tierPts} pts)` : '';
                 if (data.status === 'approved') {
-                    showToast(`✅ Claim approved for ${sqText}!${data.isRare ? ' (+300 pts)' : ''}`, 'success');
+                    showToast(`✅ Claim approved for ${sqText}!${ptsSuffix}`, 'success');
                     playNotificationSound('alert');
                 } else if (data.status === 'denied') {
                     showToast(`❌ Claim denied for ${sqText}.`, 'error');
@@ -582,12 +619,12 @@ function updateClaimTimersAndTabAlerts() {
     let lowestUrgentSeconds = null;
 
     claims.forEach(claim => {
-        const { remainingMs, remainingSec, pct } = getClaimTiming(claim);
+        const { noTimer, remainingMs, remainingSec, pct } = getClaimTiming(claim);
         const needsMyVote = canCurrentUserVote(claim);
 
         if (needsMyVote) {
             pendingVotes++;
-            if (remainingSec <= 15) {
+            if (!noTimer && remainingSec <= 15) {
                 if (lowestUrgentSeconds === null || remainingSec < lowestUrgentSeconds) {
                     lowestUrgentSeconds = remainingSec;
                 }
@@ -596,10 +633,12 @@ function updateClaimTimersAndTabAlerts() {
                     playNotificationSound('alert');
                 }
             }
-            if (remainingSec > 0 && remainingSec <= 10 && [10, 5, 3, 2, 1].includes(remainingSec)) {
+            if (!noTimer && remainingSec > 0 && remainingSec <= 10 && [10, 5, 3, 2, 1].includes(remainingSec)) {
                 playNotificationSound('tick');
             }
         }
+
+        if (noTimer) return;
 
         // Update live countdown bar & text in DOM
         const labelEl = document.querySelector(`[data-timer-text="${claim.id}"]`);
@@ -607,7 +646,7 @@ function updateClaimTimersAndTabAlerts() {
         const cardEl = document.querySelector(`[data-claim-card="${claim.id}"]`);
 
         if (labelEl) {
-            labelEl.textContent = remainingMs <= 0 ? 'Resolving...' : `${remainingSec}s`;
+            labelEl.textContent = formatCountdownDuration(remainingMs);
             labelEl.className = remainingSec <= 10
                 ? 'text-xs font-bold text-red-400'
                 : (remainingSec <= 20 ? 'text-xs font-bold text-amber-300' : 'text-xs font-mono text-gray-300');
@@ -688,10 +727,17 @@ export function listenForClaims() {
             updateTabNotification({ pendingVotes: 0, pendingInvites: state.pendingInviteCount || 0 });
         }
 
-        if (state.currentGameData && state.currentGameData.rarePhrases) {
+        if (state.currentGameData) {
+            const curSettings = getGameSettings(state.currentGameData);
             import('./ui.js').then(uiModule => {
-                const onClaim = state.currentGameData.votingEnabled ? (idx) => openEvidenceModal(idx, true) : null;
-                uiModule.renderRarePhrases(state.currentGameData.rarePhrases, state.playerId, onClaim, null, state.currentGameData.votingEnabled);
+                if (curSettings.sharedRaresEnabled && Array.isArray(state.currentGameData.sharedRares)) {
+                    const onClaimShared = curSettings.juryEnabled ? (idx) => openEvidenceModal(idx, true, 'shared') : null;
+                    uiModule.renderSharedRares(state.currentGameData.sharedRares, state.playerId, onClaimShared, null, curSettings.juryEnabled);
+                }
+                if (curSettings.ultraRaresEnabled && Array.isArray(state.currentGameData.rarePhrases)) {
+                    const onClaimUltra = curSettings.juryEnabled ? (idx) => openEvidenceModal(idx, true, 'ultra') : null;
+                    uiModule.renderRarePhrases(state.currentGameData.rarePhrases, state.playerId, onClaimUltra, null, curSettings.juryEnabled);
+                }
                 if (state.currentPlayers) {
                     uiModule.renderPlayerProgress(state.currentPlayers, state.playerId, state.currentGameData);
                 }
@@ -732,8 +778,12 @@ export function renderActiveClaims(claims) {
 
         let isOwnerOfStolenSquare = false;
         let sqText = "Loading...";
-        if (claim.isRare && state.currentGameData) {
-            const rareSquare = state.currentGameData.rarePhrases[claim.squareIndex];
+        const rareTier = claim.isRare ? (claim.rareTier || 'ultra') : null;
+        if (rareTier === 'shared' && state.currentGameData) {
+            const sharedSq = state.currentGameData.sharedRares?.[claim.squareIndex];
+            if (sharedSq) sqText = sharedSq.text;
+        } else if (rareTier === 'ultra' && state.currentGameData) {
+            const rareSquare = state.currentGameData.rarePhrases?.[claim.squareIndex];
             if (rareSquare) {
                 sqText = rareSquare.text;
                 if (rareSquare.state === 'claimed' && rareSquare.claimedBy === state.playerId) {
@@ -742,7 +792,7 @@ export function renderActiveClaims(claims) {
             }
         } else {
             const targetPlayer = state.currentPlayers?.find(p => p.id === claim.playerId);
-            if (targetPlayer && targetPlayer.customBoard) {
+            if (targetPlayer && targetPlayer.customBoard && targetPlayer.customBoard[claim.squareIndex]) {
                 sqText = targetPlayer.customBoard[claim.squareIndex].text;
             }
         }
@@ -761,27 +811,40 @@ export function renderActiveClaims(claims) {
         }
 
         header.appendChild(nameSpan);
+        if (rareTier) {
+            const tierBadge = document.createElement('span');
+            tierBadge.className = rareTier === 'shared'
+                ? 'text-[10px] bg-teal-700 text-teal-100 font-bold px-1.5 py-0.5 rounded shrink-0'
+                : 'text-[10px] bg-purple-700 text-purple-100 font-bold px-1.5 py-0.5 rounded shrink-0';
+            tierBadge.textContent = rareTier === 'shared' ? 'Shared' : 'Ultra';
+            header.appendChild(tierBadge);
+        }
         if (statusBadge.textContent) header.appendChild(statusBadge);
 
         const claimText = document.createElement('p');
+        claimText.dir = 'auto';
         claimText.className = 'text-gray-200 italic';
         claimText.textContent = `"${sqText}"`;
 
         div.appendChild(header);
         div.appendChild(claimText);
 
-        // Countdown timer row + shrinking bar
-        const { remainingSec, pct } = getClaimTiming(claim);
+        // Countdown timer row + shrinking bar (or No Timer badge)
+        const { noTimer, remainingMs, remainingSec, pct } = getClaimTiming(claim);
         const timerWrap = document.createElement('div');
         timerWrap.className = 'space-y-1';
-        const timerRow = document.createElement('div');
-        timerRow.className = 'flex justify-between items-center text-xs text-gray-400';
-        timerRow.innerHTML = `<span>⏱️ Time left</span><span data-timer-text="${claim.id}" class="${remainingSec <= 10 ? 'text-xs font-bold text-red-400' : 'text-xs font-mono text-gray-300'}">${remainingSec}s</span>`;
-        const timerBarTrack = document.createElement('div');
-        timerBarTrack.className = 'w-full bg-gray-900 rounded-full h-1.5 overflow-hidden';
-        timerBarTrack.innerHTML = `<div data-timer-bar="${claim.id}" class="h-1.5 ${remainingSec <= 10 ? 'bg-red-500' : 'bg-blue-400'} transition-all duration-500" style="width: ${pct}%"></div>`;
-        timerWrap.appendChild(timerRow);
-        timerWrap.appendChild(timerBarTrack);
+        if (noTimer) {
+            timerWrap.innerHTML = `<div class="flex justify-between items-center text-xs text-gray-400"><span>⏱️ Timer</span><span class="text-xs font-medium text-blue-300">No expiry</span></div>`;
+        } else {
+            const timerRow = document.createElement('div');
+            timerRow.className = 'flex justify-between items-center text-xs text-gray-400';
+            timerRow.innerHTML = `<span>⏱️ Time left</span><span data-timer-text="${claim.id}" class="${remainingSec <= 10 ? 'text-xs font-bold text-red-400' : 'text-xs font-mono text-gray-300'}">${formatCountdownDuration(remainingMs)}</span>`;
+            const timerBarTrack = document.createElement('div');
+            timerBarTrack.className = 'w-full bg-gray-900 rounded-full h-1.5 overflow-hidden';
+            timerBarTrack.innerHTML = `<div data-timer-bar="${claim.id}" class="h-1.5 ${remainingSec <= 10 ? 'bg-red-500' : 'bg-blue-400'} transition-all duration-500" style="width: ${pct}%"></div>`;
+            timerWrap.appendChild(timerRow);
+            timerWrap.appendChild(timerBarTrack);
+        }
         div.appendChild(timerWrap);
 
         const hasTextEvidence = !!(claim.evidence && claim.evidence.trim());
@@ -926,7 +989,7 @@ export async function voteOnClaim(claimId, isApprove) {
     }
 }
 
-export async function withdrawClaim(claimId, squareIndex, isRare) {
+export async function withdrawClaim(claimId, squareIndex, isRare, rareTier = 'ultra') {
     try {
         const claimRef = doc(db, `activeGames/${state.gameId}/claims`, claimId);
 
@@ -950,13 +1013,15 @@ export async function withdrawClaim(claimId, squareIndex, isRare) {
         await deleteDoc(claimRef);
 
         if (isRare) {
-            const gameRef = doc(db, `activeGames`, state.gameId);
-            const gDoc = await getDoc(gameRef);
-            if (gDoc.exists()) {
-                const rarePhrases = [...gDoc.data().rarePhrases];
-                if (rarePhrases[squareIndex].state === 'pending_claim') {
-                    rarePhrases[squareIndex].state = 'draft';
-                    await updateDoc(gameRef, { rarePhrases });
+            if (rareTier !== 'shared') {
+                const gameRef = doc(db, `activeGames`, state.gameId);
+                const gDoc = await getDoc(gameRef);
+                if (gDoc.exists()) {
+                    const rarePhrases = [...gDoc.data().rarePhrases];
+                    if (rarePhrases[squareIndex].state === 'pending_claim') {
+                        rarePhrases[squareIndex].state = 'draft';
+                        await updateDoc(gameRef, { rarePhrases });
+                    }
                 }
             }
         } else {
