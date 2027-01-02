@@ -5,7 +5,7 @@ import { db, storage, functions } from './firebase.js';
 import { ui, showMessage, showToast, showView, openAuthModal, configureBoardLayout, resetGameUI, renderBingoCard, renderPlayerProgress, renderRarePhrases, renderSharedRares, renderActiveGamesList, renderWinnerModal, renderCallerUI, celebrateWin, setMobileViewTab } from './ui.js';
 import { state, registerListener, clearListener, clearGameListeners, navigate } from './stateManager.js';
 import { renderActiveClaims } from './jury.js';
-import { getGameSettings, getDefaultSettingsForMode, getDefaultMultiConditionMin, isScoreEnabled, normalizeVotingTimerSec, isAsyncVotingTimer, formatTimerLabel } from './gameSettings.js';
+import { getGameSettings, getDefaultSettingsForMode, getDefaultMultiConditionMin, getDefaultBingoBonus, isScoreEnabled, normalizeVotingTimerSec, isAsyncVotingTimer, formatTimerLabel } from './gameSettings.js';
 import { migratePhraseSetsIfNeeded, saveRecentPhraseSet, renderCreateRecentPhraseSets, getLargestFittingGrid } from './phraseSets.js';
 
 const TIMER_UNIT_MULTIPLIERS = {
@@ -45,26 +45,28 @@ let isFlushingToggles = false;
 let localCardCache = null;
 let localMarkedCache = null;
 let multiConditionManuallyEdited = false;
+let bingoBonusManuallyEdited = false;
 
 export function getPhrasesFromInput() {
     if (!ui.phrasesInput) return [];
-    return ui.phrasesInput.value.split('\n').map(p => p.trim()).filter(p => p.length > 0);
+    return ui.phrasesInput.value.split(/\r?\n|\r/).map(p => p.trim()).filter(p => p.length > 0);
 }
 
 export function getSharedRaresFromInput() {
     if (!ui.sharedRaresInput) return [];
-    return ui.sharedRaresInput.value.split('\n').map(p => p.trim()).filter(p => p.length > 0);
+    return ui.sharedRaresInput.value.split(/\r?\n|\r/).map(p => p.trim()).filter(p => p.length > 0);
 }
 
 export function getRarePhrasesFromInput() {
     if (!ui.rarePhrasesInput) return [];
-    return ui.rarePhrasesInput.value.split('\n').map(p => p.trim()).filter(p => p.length > 0);
+    return ui.rarePhrasesInput.value.split(/\r?\n|\r/).map(p => p.trim()).filter(p => p.length > 0);
 }
 
 export function initCreateSettingsUI() {
     const mode = state.gameMode || 'phrase';
     const defaults = getDefaultSettingsForMode(mode, 5);
     multiConditionManuallyEdited = false;
+    bingoBonusManuallyEdited = false;
 
     if (ui.settingGridSize) ui.settingGridSize.value = String(defaults.gridSize);
     if (ui.settingWinCondition) ui.settingWinCondition.value = defaults.winCondition;
@@ -93,11 +95,25 @@ export function initCreateSettingsUI() {
 }
 
 export function onCreateSettingsChanged(sourceId) {
+    const size = ui.settingGridSize ? (parseInt(ui.settingGridSize.value, 10) || 5) : 5;
+    const rawNormal = ui.settingNormalPoints ? parseInt(ui.settingNormalPoints.value, 10) : 100;
+    const normalPts = Number.isFinite(rawNormal) && rawNormal >= 0 ? rawNormal : 100;
+
     if (sourceId === 'setting-multi-condition-min') {
         multiConditionManuallyEdited = true;
-    } else if (sourceId === 'setting-grid-size' && !multiConditionManuallyEdited && ui.settingMultiConditionMin && ui.settingGridSize) {
-        const size = parseInt(ui.settingGridSize.value, 10) || 5;
-        ui.settingMultiConditionMin.value = String(getDefaultMultiConditionMin(size));
+    } else if (sourceId === 'setting-bingo-bonus') {
+        bingoBonusManuallyEdited = true;
+    } else if (sourceId === 'setting-grid-size') {
+        if (!multiConditionManuallyEdited && ui.settingMultiConditionMin) {
+            ui.settingMultiConditionMin.value = String(getDefaultMultiConditionMin(size));
+        }
+        if (!bingoBonusManuallyEdited && ui.settingBingoBonus) {
+            ui.settingBingoBonus.value = String(getDefaultBingoBonus(size, normalPts));
+        }
+    } else if (sourceId === 'setting-normal-points') {
+        if (!bingoBonusManuallyEdited && ui.settingBingoBonus) {
+            ui.settingBingoBonus.value = String(getDefaultBingoBonus(size, normalPts));
+        }
     }
     syncCreateFormToSettings();
 }
@@ -131,7 +147,7 @@ export function readCreateSettings() {
     const normalPoints = clampInt(ui.settingNormalPoints, 100, 0, 10000);
     const sharedRarePoints = clampInt(ui.settingSharedRarePoints, 200, 0, 10000);
     const ultraRarePoints = clampInt(ui.settingUltraRarePoints, 300, 0, 10000);
-    const bingoBonusPoints = clampInt(ui.settingBingoBonus, 1000, 0, 100000);
+    const bingoBonusPoints = clampInt(ui.settingBingoBonus, getDefaultBingoBonus(gridSize, normalPoints), 0, 100000);
     const multiConditionMin = clampInt(ui.settingMultiConditionMin, getDefaultMultiConditionMin(gridSize), 0, maxSquares);
     const vetoEnabled = ui.settingVetoEnabled ? Boolean(ui.settingVetoEnabled.checked) : true;
 
@@ -1268,9 +1284,12 @@ export function listenForGameUpdates(id) {
             });
         }
         
-        // Re-render player progress to reflect potential manager promotions / chat mutes
+        // Re-render player progress & active claims to reflect potential manager promotions / rare updates / chat mutes
         if (state.currentPlayers && state.currentPlayers.length > 0) {
             renderPlayerProgress(state.currentPlayers, state.playerId, gameData);
+        }
+        if (state.activeClaims && state.activeClaims.length > 0) {
+            renderActiveClaims([...state.activeClaims]);
         }
         import('./chat.js').then(c => c.refreshGameChatState());
     }));

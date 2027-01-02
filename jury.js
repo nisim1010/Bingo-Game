@@ -284,14 +284,23 @@ function getClaimTiming(claim) {
     return { noTimer: false, durationMs, remainingMs, remainingSec, pct };
 }
 
+function getDefendingOwnerId(claim) {
+    if (!claim || !claim.isRare) return null;
+    if ((claim.rareTier || 'ultra') !== 'ultra') return null;
+    if (claim.defendingOwnerId) return claim.defendingOwnerId;
+    const rareSq = state.currentGameData?.rarePhrases?.[claim.squareIndex];
+    if (rareSq && rareSq.state === 'claimed' && rareSq.claimedBy && rareSq.claimedBy !== claim.playerId) {
+        return rareSq.claimedBy;
+    }
+    return null;
+}
+
 function getEligibleVoterInfo(claim) {
     const players = state.currentPlayers || [];
     const votes = claim.votes || {};
     const settings = getGameSettings(state.currentGameData);
     const asyncMode = isAsyncVotingTimer(settings.votingTimerSec);
-    const isUltraTier = claim.isRare && (claim.rareTier || 'ultra') === 'ultra';
-    const isStealAttempt = isUltraTier && state.currentGameData?.rarePhrases?.[claim.squareIndex]?.state === 'claimed';
-    const defendingOwnerId = isStealAttempt ? state.currentGameData.rarePhrases[claim.squareIndex].claimedBy : null;
+    const defendingOwnerId = getDefendingOwnerId(claim);
     const nowMs = Date.now();
 
     const eligible = [];
@@ -323,8 +332,8 @@ function getEligibleVoterInfo(claim) {
 function canCurrentUserVote(claim) {
     if (!state.playerId || claim.playerId === state.playerId) return false;
     if (claim.votes && claim.votes[state.playerId] !== undefined) return false;
-    const isUltraTier = claim.isRare && (claim.rareTier || 'ultra') === 'ultra';
-    if (isUltraTier && state.currentGameData?.rarePhrases?.[claim.squareIndex]?.claimedBy === state.playerId) {
+    const defendingOwnerId = getDefendingOwnerId(claim);
+    if (defendingOwnerId && defendingOwnerId === state.playerId) {
         return false;
     }
     return true;
@@ -776,7 +785,8 @@ export function renderActiveClaims(claims) {
         nameSpan.className = 'font-bold text-blue-400 truncate';
         nameSpan.textContent = claim.playerName;
 
-        let isOwnerOfStolenSquare = false;
+        const defendingOwnerId = getDefendingOwnerId(claim);
+        const isOwnerOfStolenSquare = Boolean(defendingOwnerId && defendingOwnerId === state.playerId);
         let sqText = "Loading...";
         const rareTier = claim.isRare ? (claim.rareTier || 'ultra') : null;
         if (rareTier === 'shared' && state.currentGameData) {
@@ -786,9 +796,6 @@ export function renderActiveClaims(claims) {
             const rareSquare = state.currentGameData.rarePhrases?.[claim.squareIndex];
             if (rareSquare) {
                 sqText = rareSquare.text;
-                if (rareSquare.state === 'claimed' && rareSquare.claimedBy === state.playerId) {
-                    isOwnerOfStolenSquare = true;
-                }
             }
         } else {
             const targetPlayer = state.currentPlayers?.find(p => p.id === claim.playerId);

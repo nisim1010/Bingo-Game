@@ -2,10 +2,18 @@
 // Ensures legacy games (without `settings`) load seamlessly with v2.2 defaults.
 
 export const ALLOWED_GRID_SIZES = [3, 4, 5, 6, 7];
+export const BASE_BINGO_BONUS_BY_GRID = { 3: 300, 4: 500, 5: 700, 6: 900, 7: 1200 };
 export const MIN_VOTING_TIMER_SEC = 10;
 export const MAX_VOTING_TIMER_SEC = 365 * 86400; // Up to 365 days for year-long games
 export const ASYNC_TIMER_THRESHOLD_SEC = 300; // >5 min = async mode (offline players keep their vote)
 export const ALLOWED_WIN_CONDITIONS = ['first_bingo', 'highest_score', 'no_score'];
+
+export function getDefaultBingoBonus(gridSize = 5, normalPoints = 100) {
+    const size = ALLOWED_GRID_SIZES.includes(Number(gridSize)) ? Number(gridSize) : 5;
+    const base = BASE_BINGO_BONUS_BY_GRID[size] ?? 700;
+    const pts = Number.isFinite(Number(normalPoints)) ? Math.max(0, Number(normalPoints)) : 100;
+    return Math.round(base * (pts / 100));
+}
 
 export function normalizeVotingTimerSec(rawVal, fallback = 75) {
     if (rawVal === undefined) return fallback;
@@ -42,7 +50,7 @@ export function getDefaultSettingsForMode(mode = 'phrase', gridSize = 5) {
         normalPoints: 100,
         sharedRarePoints: 200,
         ultraRarePoints: 300,
-        bingoBonusPoints: 1000,
+        bingoBonusPoints: getDefaultBingoBonus(size, 100),
         multiConditionMin: getDefaultMultiConditionMin(size),
         vetoEnabled: true
     };
@@ -97,6 +105,9 @@ export function getGameSettings(gameData) {
 
     const maxSquares = gridSize * gridSize;
 
+    const normalPoints = clampInt(raw.normalPoints, 100, 0, 10000);
+    const defaultBonus = getDefaultBingoBonus(gridSize, normalPoints);
+
     return {
         gridSize,
         sharedRaresEnabled: mode === 'phrase' ? sharedRaresEnabled : false,
@@ -106,10 +117,10 @@ export function getGameSettings(gameData) {
         juryEnabled,
         votingTimerSec,
         winCondition,
-        normalPoints: clampInt(raw.normalPoints, 100, 0, 10000),
+        normalPoints,
         sharedRarePoints: clampInt(raw.sharedRarePoints, 200, 0, 10000),
         ultraRarePoints: clampInt(raw.ultraRarePoints, 300, 0, 10000),
-        bingoBonusPoints: clampInt(raw.bingoBonusPoints, 1000, 0, 100000),
+        bingoBonusPoints: clampInt(raw.bingoBonusPoints, defaultBonus, 0, 100000),
         multiConditionMin: clampInt(raw.multiConditionMin, getDefaultMultiConditionMin(gridSize), 0, maxSquares),
         vetoEnabled: typeof raw.vetoEnabled === 'boolean' ? raw.vetoEnabled : true
     };

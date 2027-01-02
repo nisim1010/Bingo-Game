@@ -80,10 +80,18 @@ async function sendPushToUsers(recipientUids, settingKey, dataPayload) {
 }
 
 const ALLOWED_GRID_SIZES = [3, 4, 5, 6, 7];
+const BASE_BINGO_BONUS_BY_GRID = { 3: 300, 4: 500, 5: 700, 6: 900, 7: 1200 };
 const MIN_VOTING_TIMER_SEC = 10;
 const MAX_VOTING_TIMER_SEC = 365 * 86400; // Up to 365 days
 const ASYNC_TIMER_THRESHOLD_SEC = 300; // >5 min = async game (offline players keep their vote)
 const ALLOWED_WIN_CONDITIONS = ['first_bingo', 'highest_score', 'no_score'];
+
+function getDefaultBingoBonus(gridSize = 5, normalPoints = 100) {
+    const size = ALLOWED_GRID_SIZES.includes(Number(gridSize)) ? Number(gridSize) : 5;
+    const base = BASE_BINGO_BONUS_BY_GRID[size] ?? 700;
+    const pts = Number.isFinite(Number(normalPoints)) ? Math.max(0, Number(normalPoints)) : 100;
+    return Math.round(base * (pts / 100));
+}
 
 // Parameterized rare-tier config so 'shared' can switch to 'exclusive_steal' cleanly if needed
 const RARE_TIER_CONFIG = {
@@ -144,6 +152,9 @@ function normalizeGameSettings(gameData) {
         return Math.max(min, Math.min(max, Math.round(n)));
     };
 
+    const normalPoints = clampInt(raw.normalPoints, 100, 0, 10000);
+    const defaultBingoBonus = getDefaultBingoBonus(gridSize, normalPoints);
+
     return {
         gridSize,
         sharedRaresEnabled: mode === 'phrase'
@@ -157,10 +168,10 @@ function normalizeGameSettings(gameData) {
         juryEnabled,
         votingTimerSec,
         winCondition,
-        normalPoints: clampInt(raw.normalPoints, 100, 0, 10000),
+        normalPoints,
         sharedRarePoints: clampInt(raw.sharedRarePoints, 200, 0, 10000),
         ultraRarePoints: clampInt(raw.ultraRarePoints, 300, 0, 10000),
-        bingoBonusPoints: clampInt(raw.bingoBonusPoints, 1000, 0, 100000),
+        bingoBonusPoints: clampInt(raw.bingoBonusPoints, defaultBingoBonus, 0, 100000),
         multiConditionMin: clampInt(raw.multiConditionMin, Math.max(2, Math.round(gridSize * gridSize * 0.2)), 0, gridSize * gridSize),
         vetoEnabled: typeof raw.vetoEnabled === 'boolean' ? raw.vetoEnabled : true
     };
@@ -971,6 +982,7 @@ exports.submitClaim = onCall(async (request) => {
             throw new HttpsError('already-exists', 'You already have a pending claim for this square.');
         }
 
+        let defendingOwnerId = null;
         if (normalizedIsRare) {
             const tier = getRareTierConfig(normalizedTier);
             const tierEnabled = normalizedTier === 'shared' ? settings.sharedRaresEnabled : settings.ultraRaresEnabled;
@@ -997,6 +1009,7 @@ exports.submitClaim = onCall(async (request) => {
                     if (allPlayersSnap.size < 3) {
                         throw new HttpsError('failed-precondition', 'Stealing an Ultra Rare requires at least 3 players so a neutral juror can vote.');
                     }
+                    defendingOwnerId = sq.claimedBy;
                 }
                 if (sq.state !== 'claimed') {
                     rareList[squareIndex] = { ...sq, state: 'pending_claim' };
@@ -1024,6 +1037,7 @@ exports.submitClaim = onCall(async (request) => {
             squareIndex,
             isRare: normalizedIsRare,
             rareTier: normalizedTier,
+            defendingOwnerId,
             evidence: cleanEvidence,
             evidenceImages: cleanImages,
             status: 'pending',
