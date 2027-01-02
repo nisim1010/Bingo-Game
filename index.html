@@ -8,42 +8,51 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="style.css">
 </head>
-<body class="bg-gray-900 text-gray-200">
+<body class="bg-gray-900 text-gray-200 overflow-x-hidden">
 
-    <div id="app" class="relative w-full mx-auto p-4 sm:p-6 lg:p-8 min-h-screen flex flex-col">
+    <div id="app" class="relative w-full mx-auto px-2.5 py-2 sm:p-6 lg:p-8 min-h-[100dvh] flex flex-col">
         
-        <header class="w-full mb-4">
-            <div class="flex flex-wrap items-center justify-between gap-2">
+        <header class="w-full mb-2 sm:mb-4">
+            <div class="flex items-center justify-between gap-2">
                 <!-- Left side: Back Button (conditional) -->
-                <div class="flex items-center gap-2 min-w-[90px]">
-                    <button id="back-to-home-btn" class="hidden whitespace-nowrap bg-gray-700 hover:bg-gray-600 text-white font-bold py-1.5 px-3 rounded-lg transition text-sm">&larr; Home</button>
+                <div class="flex items-center gap-1.5 sm:min-w-[90px] shrink-0">
+                    <button id="back-to-home-btn" class="hidden whitespace-nowrap bg-gray-700 hover:bg-gray-600 text-white font-bold py-1.5 px-2.5 sm:px-3 rounded-lg transition text-xs sm:text-sm">&larr; <span class="hidden sm:inline">Home</span></button>
                 </div>
                 
                 <!-- Center: Title -->
-                <div class="flex-1 text-center min-w-[140px]">
-                    <h1 id="page-title" class="text-2xl sm:text-4xl font-bold text-blue-500">Bingo Game</h1>
+                <div class="flex-1 text-center min-w-0">
+                    <h1 id="page-title" class="text-lg sm:text-3xl lg:text-4xl font-bold text-blue-500 truncate">Bingo Game</h1>
                 </div>
 
-                <!-- Right side: Auth buttons -->
-                <div class="flex items-center justify-end gap-2">
-                    <button id="toggle-sound-btn" class="bg-gray-700 hover:bg-gray-600 text-white text-xs py-1 px-2 rounded transition" title="Sound on (click to mute)">🔊</button>
-                    <div id="auth-container" class="text-right z-10">
-                        <div id="user-info" class="hidden items-center gap-2 flex-nowrap">
-                            <span id="user-display-name" class="text-sm text-gray-300 cursor-pointer hover:text-white transition truncate max-w-[110px]" data-action="open-profile"></span>
-                            <button id="profile-btn" data-action="open-profile" class="whitespace-nowrap bg-purple-600 text-white text-xs font-bold py-1 px-2.5 rounded hover:bg-purple-700 transition">Profile</button>
-                            <button id="game-invites-btn" class="hidden relative whitespace-nowrap bg-blue-600 text-white text-xs font-bold py-1 px-2.5 rounded hover:bg-blue-700 transition">
-                                Invites
-                                <span id="game-invites-count" class="absolute -top-2 -right-2 bg-red-500 text-white text-xs font-bold rounded-full h-5 w-5 flex items-center justify-center">0</span>
+                <!-- Right side: Auth buttons + collapsible mobile menu -->
+                <div class="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0 relative">
+                    <button id="toggle-sound-btn" class="bg-gray-700 hover:bg-gray-600 text-white text-xs py-1.5 px-2 rounded transition" title="Sound on (click to mute)">🔊</button>
+                    <div id="auth-container" class="text-right z-30">
+                        <div id="user-info" class="hidden items-center gap-1.5 sm:gap-2 flex-nowrap">
+                            <!-- Mobile compact menu trigger (visible < sm) -->
+                            <button id="mobile-header-menu-btn" data-action="toggle-mobile-header-menu" type="button" class="sm:hidden relative bg-gray-700 hover:bg-gray-600 text-white text-xs font-bold py-1.5 px-2.5 rounded transition flex items-center gap-1">
+                                <span>☰</span>
+                                <span id="mobile-header-notif-dot" class="hidden absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-red-500 border border-gray-900"></span>
                             </button>
-                            <button id="friend-requests-btn" class="hidden relative whitespace-nowrap bg-yellow-600 text-white text-xs font-bold py-1 px-2.5 rounded hover:bg-yellow-700 transition">
-                                Requests
-                                <span id="friend-requests-count" class="absolute -top-2 -right-2 bg-red-500 text-white text-xs font-bold rounded-full h-5 w-5 flex items-center justify-center">0</span>
-                            </button>
-                            <button id="logout-btn" class="whitespace-nowrap bg-red-600 text-white text-xs font-bold py-1 px-2.5 rounded hover:bg-red-700 transition">Logout</button>
+
+                            <!-- Desktop inline auth controls / Mobile dropdown panel -->
+                            <div id="header-user-controls" class="hidden sm:flex items-center gap-2 flex-nowrap mobile-header-dropdown">
+                                <span id="user-display-name" class="text-sm text-gray-300 cursor-pointer hover:text-white transition truncate max-w-[140px] sm:max-w-[110px]" data-action="open-profile"></span>
+                                <button id="profile-btn" data-action="open-profile" class="whitespace-nowrap bg-purple-600 text-white text-xs font-bold py-1.5 sm:py-1 px-2.5 rounded hover:bg-purple-700 transition">Profile</button>
+                                <button id="game-invites-btn" class="hidden relative whitespace-nowrap bg-blue-600 text-white text-xs font-bold py-1.5 sm:py-1 px-2.5 rounded hover:bg-blue-700 transition">
+                                    Invites
+                                    <span id="game-invites-count" class="absolute -top-2 -right-2 bg-red-500 text-white text-xs font-bold rounded-full h-5 w-5 flex items-center justify-center">0</span>
+                                </button>
+                                <button id="friend-requests-btn" class="hidden relative whitespace-nowrap bg-yellow-600 text-white text-xs font-bold py-1.5 sm:py-1 px-2.5 rounded hover:bg-yellow-700 transition">
+                                    Requests
+                                    <span id="friend-requests-count" class="absolute -top-2 -right-2 bg-red-500 text-white text-xs font-bold rounded-full h-5 w-5 flex items-center justify-center">0</span>
+                                </button>
+                                <button id="logout-btn" class="whitespace-nowrap bg-red-600 text-white text-xs font-bold py-1.5 sm:py-1 px-2.5 rounded hover:bg-red-700 transition">Logout</button>
+                            </div>
                         </div>
-                        <div id="login-register-buttons" class="hidden flex items-center gap-2">
-                            <button id="login-btn-nav" class="whitespace-nowrap bg-blue-600 text-white text-xs font-bold py-1 px-3 rounded hover:bg-blue-700 transition">Login</button>
-                            <button id="register-btn-nav" class="whitespace-nowrap bg-green-600 text-white text-xs font-bold py-1 px-3 rounded hover:bg-green-700 transition">Register</button>
+                        <div id="login-register-buttons" class="hidden flex items-center gap-1.5 sm:gap-2">
+                            <button id="login-btn-nav" class="whitespace-nowrap bg-blue-600 text-white text-xs font-bold py-1.5 sm:py-1 px-2.5 sm:px-3 rounded hover:bg-blue-700 transition">Login</button>
+                            <button id="register-btn-nav" class="whitespace-nowrap bg-green-600 text-white text-xs font-bold py-1.5 sm:py-1 px-2.5 sm:px-3 rounded hover:bg-green-700 transition">Register</button>
                         </div>
                     </div>
                 </div>
@@ -51,40 +60,41 @@
         </header>
         
         <!-- Home Page View -->
-        <div id="home-game-view" class="flex flex-col lg:flex-row gap-8 flex-grow">
-            <div class="flex-grow flex flex-col items-center justify-center gap-8">
-                <div class="space-y-6 max-w-md w-full">
-                    <button id="go-to-create-btn" class="w-full bg-green-600 text-white font-bold py-8 px-6 rounded-lg hover:bg-green-700 transition-transform transform hover:scale-105 text-3xl">
+        <div id="home-game-view" data-mobile-tab="play" class="flex flex-col lg:flex-row gap-6 lg:gap-8 flex-grow pb-20 lg:pb-0">
+            <div id="home-left-col" class="flex-grow flex flex-col items-center justify-center gap-6 lg:gap-8">
+                <div id="home-play-panel" data-home-panel="play" class="space-y-5 sm:space-y-6 max-w-md w-full flex flex-col justify-center">
+                    <button id="go-to-create-btn" class="w-full bg-green-600 text-white font-bold py-7 sm:py-8 px-6 rounded-lg hover:bg-green-700 transition-transform transform hover:scale-105 text-2xl sm:text-3xl">
                         Create New Game
                     </button>
-                    <button id="go-to-join-btn" class="w-full bg-blue-600 text-white font-bold py-8 px-6 rounded-lg hover:bg-blue-700 transition-transform transform hover:scale-105 text-3xl">
+                    <button id="go-to-join-btn" class="w-full bg-blue-600 text-white font-bold py-7 sm:py-8 px-6 rounded-lg hover:bg-blue-700 transition-transform transform hover:scale-105 text-2xl sm:text-3xl">
                         Join An Existing Game
                     </button>
                 </div>
-                <div class="max-w-xl w-full bg-gray-800/80 border border-gray-700 rounded-xl p-5 text-sm text-gray-300 space-y-2.5">
+                <div id="home-rules-panel" data-home-panel="rules" class="max-w-xl w-full bg-gray-800/80 border border-gray-700 rounded-xl p-5 text-sm text-gray-300 space-y-2.5">
                     <h2 class="text-lg font-bold text-blue-400">How to Play</h2>
                     <p><strong class="text-green-400">🎰 Classic Bingo:</strong> The host draws items one by one with <em>Draw Next</em>. Players can only mark drawn (green-outlined) squares.</p>
-                    <p><strong class="text-blue-400">💬 Phrase Bingo:</strong> Custom phrases plus 5 bonus <em>Ultra Rare</em> phrases (+300 pts). Click a square to submit evidence (text, link, or image) and other players vote Approve/Deny in <em>Active Claims</em>.</p>
-                    <p><strong class="text-purple-400">👥 Wasn't on my bingo this year:</strong> Everyone drafts 25 custom predictions (at least 5 multi-condition using "and"/"ו"), reviews &amp; vetoes generic ones in the lobby, then proves claims to the Jury.</p>
-                    <p class="text-xs text-gray-400 pt-1 border-t border-gray-700"><strong>Winning rule:</strong> There is <strong>no free center square</strong> — complete any full row, column, or diagonal of 5 squares and hit <strong>BINGO!</strong></p>
+                    <p><strong class="text-blue-400">💬 Phrase Bingo:</strong> Custom phrases plus optional <em>Shared Rare</em> (+200 pts) and <em>Ultra Rare</em> (+300 pts) bonuses. Click a square to submit evidence (text, link, or image) and other players vote Approve/Deny in <em>Active Claims</em>.</p>
+                    <p><strong class="text-purple-400">👥 Wasn't on my bingo this year:</strong> Everyone drafts custom predictions (with multi-condition rules using "and"/"ו"), reviews &amp; vetoes generic ones in the lobby, then proves claims to the Jury.</p>
+                    <p class="text-xs text-gray-400 pt-1 border-t border-gray-700"><strong>Winning rule:</strong> There is <strong>no free center square</strong> — complete any full row, column, or diagonal and hit <strong>BINGO!</strong></p>
                 </div>
             </div>
-            <div class="w-full lg:w-96 flex-shrink-0">
-                <div class="flex border-b border-gray-700 mb-4">
+            <div id="home-right-col" data-home-panel="social" class="w-full lg:w-96 flex-shrink-0">
+                <div class="hidden lg:flex border-b border-gray-700 mb-4">
                     <button id="leaderboard-tab-btn" class="flex-1 font-bold py-2 px-4 rounded-t-lg bg-gray-800 border-b-2 border-blue-500">🏆 Leaderboard</button>
                     <button id="friends-tab-btn" class="flex-1 font-bold py-2 px-4 text-gray-400">👥 Friends</button>
                 </div>
-                <div id="leaderboard-panel" class="bg-gray-800 p-4 rounded-lg shadow-md h-[32rem] overflow-y-auto flex flex-col">
-                    <div class="flex border-b border-gray-700 mb-4 flex-shrink-0">
-                        <button id="global-leaderboard-btn" class="flex-1 text-sm font-bold py-1 px-2 border-b-2 border-blue-500 text-blue-500">Global</button>
-                        <button id="friends-leaderboard-btn" class="flex-1 text-sm font-bold py-1 px-2 text-gray-400">Friends Only</button>
+                <div id="leaderboard-panel" class="bg-gray-800 p-4 rounded-lg shadow-md h-[calc(100dvh-10rem)] max-h-[34rem] lg:h-[32rem] overflow-y-auto flex flex-col">
+                    <div class="flex items-center justify-between border-b border-gray-700 pb-2 mb-3 flex-shrink-0">
+                        <span class="text-sm font-bold text-blue-400">🏆 Friends Leaderboard</span>
+                        <span class="text-[11px] text-gray-400">You &amp; friends · by wins</span>
                     </div>
-                    <div id="leaderboard" class="flex-grow overflow-y-auto"></div>
+                    <div id="leaderboard" class="flex-grow overflow-y-auto space-y-1"></div>
                 </div>
-                <div id="friends-panel" class="hidden bg-gray-800 p-4 rounded-lg shadow-md h-[32rem] overflow-y-auto">
+                <div id="friends-panel" class="hidden bg-gray-800 p-4 rounded-lg shadow-md h-[calc(100dvh-10rem)] max-h-[34rem] lg:h-[32rem] overflow-y-auto">
+                    <h3 class="lg:hidden text-sm font-bold text-blue-400 border-b border-gray-700 pb-2 mb-3">👥 Friends</h3>
                     <div class="flex items-center space-x-2 mb-4">
-                        <input id="friend-search-input" type="text" class="flex-grow p-2 border border-gray-600 rounded-md bg-gray-700" placeholder="Find user by name...">
-                        <button id="friend-search-btn" class="bg-blue-600 text-white font-bold py-2 px-4 rounded-lg hover:bg-blue-700">Search</button>
+                        <input id="friend-search-input" type="text" class="flex-grow p-2 border border-gray-600 rounded-md bg-gray-700 text-sm" placeholder="Find user by name...">
+                        <button id="friend-search-btn" class="bg-blue-600 text-white font-bold py-2 px-3 sm:px-4 rounded-lg hover:bg-blue-700 text-sm shrink-0">Search</button>
                     </div>
                     <div id="friend-search-results" class="space-y-2 mb-4"></div>
                     <hr class="border-gray-600 my-4">
@@ -93,6 +103,26 @@
                     </div>
                 </div>
             </div>
+
+            <!-- Mobile Bottom Nav: Home -->
+            <nav id="mobile-home-nav" aria-label="Home sections" class="mobile-bottom-nav lg:hidden fixed bottom-0 inset-x-0 z-50 bg-gray-900/95 backdrop-blur border-t border-gray-700 flex items-stretch justify-around h-14 px-1">
+                <button type="button" data-action="mobile-view-tab" data-view="home" data-tab="play" class="mobile-nav-btn active flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-blue-400">
+                    <span class="text-base leading-none">🎮</span>
+                    <span>Play</span>
+                </button>
+                <button type="button" data-action="mobile-view-tab" data-view="home" data-tab="rules" class="mobile-nav-btn flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-gray-400">
+                    <span class="text-base leading-none">📖</span>
+                    <span>How to Play</span>
+                </button>
+                <button type="button" data-action="mobile-view-tab" data-view="home" data-tab="ranks" class="mobile-nav-btn flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-gray-400">
+                    <span class="text-base leading-none">🏆</span>
+                    <span>Leaderboard</span>
+                </button>
+                <button type="button" data-action="mobile-view-tab" data-view="home" data-tab="friends" class="mobile-nav-btn flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-gray-400">
+                    <span class="text-base leading-none">👥</span>
+                    <span>Friends</span>
+                </button>
+            </nav>
         </div>
 
         <!-- Mode Selection View -->
@@ -122,64 +152,237 @@
         </div>
 
         <!-- Create Game View -->
-        <div id="create-game-view" class="hidden flex flex-col flex-grow">
-            <div class="flex flex-col lg:flex-row gap-8 flex-grow">
-                <div class="flex-grow flex flex-col">
-                    <div class="flex flex-col md:flex-row gap-4 mt-8 flex-grow min-h-0">
-                        <div id="common-phrases-input-container" class="flex-grow bg-gray-800 p-6 rounded-lg shadow-md flex flex-col">
-                            <label for="phrases-input" class="block text-sm font-medium text-gray-300 mb-2">Common Phrases (at least 25)</label>
-                            <textarea id="phrases-input" class="w-full p-3 border border-gray-600 rounded-md bg-gray-700 flex-grow" placeholder="One per line..."></textarea>
+        <div id="create-game-view" data-mobile-tab="phrases" class="hidden flex flex-col flex-grow pb-20 lg:pb-0">
+            <div class="flex flex-col lg:flex-row gap-6 flex-grow">
+                <div id="create-main-col" class="flex-grow flex flex-col gap-4">
+                    <!-- Host Game Settings Panel (locked once game starts) -->
+                    <div id="game-settings-panel" data-create-panel="settings" class="bg-gray-800 border border-gray-700 p-4 sm:p-5 rounded-lg shadow-md">
+                        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                            <h2 class="text-lg font-bold text-blue-400">⚙️ Game Settings</h2>
+                            <span class="text-xs text-gray-400">Locked once the game starts</span>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4 text-sm">
+                            <!-- Grid Size -->
+                            <div class="bg-gray-900/60 p-3 rounded-md border border-gray-700/80">
+                                <label for="setting-grid-size" class="block text-xs font-semibold uppercase tracking-wide text-gray-400 mb-1.5">Grid Size</label>
+                                <select id="setting-grid-size" class="w-full bg-gray-700 border border-gray-600 rounded-md p-2 text-gray-100">
+                                    <option value="3">3×3 (9 squares)</option>
+                                    <option value="4">4×4 (16 squares)</option>
+                                    <option value="5" selected>5×5 (25 squares — Default)</option>
+                                    <option value="6">6×6 (36 squares)</option>
+                                    <option value="7">7×7 (49 squares)</option>
+                                </select>
+                            </div>
+
+                            <!-- Win Condition -->
+                            <div class="bg-gray-900/60 p-3 rounded-md border border-gray-700/80">
+                                <label for="setting-win-condition" class="block text-xs font-semibold uppercase tracking-wide text-gray-400 mb-1.5">Win Condition</label>
+                                <select id="setting-win-condition" class="w-full bg-gray-700 border border-gray-600 rounded-md p-2 text-gray-100">
+                                    <option value="first_bingo" selected>First Bingo (Default)</option>
+                                    <option value="highest_score">Highest Score (BINGO ends game)</option>
+                                    <option value="no_score">No Score (Pure Race)</option>
+                                </select>
+                            </div>
+
+                            <!-- Jury System + Timer (Phrase & Prediction modes) -->
+                            <div id="setting-jury-group" class="bg-gray-900/60 p-3 rounded-md border border-gray-700/80 space-y-2">
+                                <label class="flex items-center justify-between cursor-pointer">
+                                    <span class="text-xs font-semibold uppercase tracking-wide text-gray-300">Jury System (Evidence &amp; Vote)</span>
+                                    <input type="checkbox" id="setting-jury-enabled" class="w-4 h-4 accent-blue-500 cursor-pointer" checked>
+                                </label>
+                                <div id="setting-timer-row" class="space-y-1.5">
+                                    <label class="flex items-center justify-between cursor-pointer">
+                                        <span class="text-[11px] text-gray-400">Voting Timer</span>
+                                        <span class="flex items-center gap-1.5 text-[11px] text-gray-300">
+                                            <input type="checkbox" id="setting-timer-enabled" class="w-3.5 h-3.5 accent-blue-500 cursor-pointer" checked>
+                                            <span>Enabled</span>
+                                        </span>
+                                    </label>
+                                    <div id="setting-timer-inputs-wrap" class="flex items-center gap-2">
+                                        <input type="number" id="setting-timer-value" min="1" max="365" value="75" class="w-20 bg-gray-700 border border-gray-600 rounded-md p-1.5 text-xs text-center text-gray-100">
+                                        <select id="setting-timer-unit" class="flex-1 bg-gray-700 border border-gray-600 rounded-md p-1.5 text-xs text-gray-100">
+                                            <option value="seconds" selected>Seconds</option>
+                                            <option value="minutes">Minutes</option>
+                                            <option value="hours">Hours</option>
+                                            <option value="days">Days</option>
+                                        </select>
+                                    </div>
+                                    <p id="setting-timer-hint" class="text-[10px] text-gray-400 empty:hidden"></p>
+                                </div>
+                            </div>
+
+                            <!-- Rare Tiers (Phrase mode only) -->
+                            <div id="setting-rares-group" class="bg-gray-900/60 p-3 rounded-md border border-gray-700/80 space-y-2">
+                                <p class="text-xs font-semibold uppercase tracking-wide text-gray-400">Bonus Rare Tiers</p>
+                                <div class="flex items-center justify-between gap-2">
+                                    <label class="flex items-center gap-2 cursor-pointer text-xs text-teal-300">
+                                        <input type="checkbox" id="setting-shared-rares-enabled" class="w-4 h-4 accent-teal-500 cursor-pointer">
+                                        <span>Shared Rares</span>
+                                    </label>
+                                    <div id="setting-shared-rare-count-wrap" class="hidden flex items-center gap-1">
+                                        <span class="text-[11px] text-gray-400">Qty:</span>
+                                        <input type="number" id="setting-shared-rare-count" min="1" max="20" value="5" class="w-14 bg-gray-700 border border-gray-600 rounded px-1.5 py-0.5 text-xs text-center text-gray-100">
+                                    </div>
+                                </div>
+                                <div class="flex items-center justify-between gap-2">
+                                    <label class="flex items-center gap-2 cursor-pointer text-xs text-purple-300">
+                                        <input type="checkbox" id="setting-ultra-rares-enabled" class="w-4 h-4 accent-purple-500 cursor-pointer" checked>
+                                        <span>Ultra Rares</span>
+                                    </label>
+                                    <div id="setting-ultra-rare-count-wrap" class="flex items-center gap-1">
+                                        <span class="text-[11px] text-gray-400">Qty:</span>
+                                        <input type="number" id="setting-ultra-rare-count" min="1" max="20" value="5" class="w-14 bg-gray-700 border border-gray-600 rounded px-1.5 py-0.5 text-xs text-center text-gray-100">
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Points Config (Hidden when Win Condition is No Score) -->
+                            <div id="setting-points-group" class="bg-gray-900/60 p-3 rounded-md border border-gray-700/80 space-y-2">
+                                <p class="text-xs font-semibold uppercase tracking-wide text-gray-400">Points per Claim</p>
+                                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                    <div>
+                                        <label for="setting-normal-points" class="block text-[11px] text-gray-400 mb-0.5">Normal</label>
+                                        <input type="number" id="setting-normal-points" min="0" max="10000" step="10" value="100" class="w-full bg-gray-700 border border-gray-600 rounded px-2 py-1 text-xs text-gray-100">
+                                    </div>
+                                    <div id="setting-shared-points-wrap">
+                                        <label for="setting-shared-rare-points" class="block text-[11px] text-teal-300 mb-0.5">Shared</label>
+                                        <input type="number" id="setting-shared-rare-points" min="0" max="10000" step="10" value="200" class="w-full bg-gray-700 border border-gray-600 rounded px-2 py-1 text-xs text-gray-100">
+                                    </div>
+                                    <div id="setting-ultra-points-wrap">
+                                        <label for="setting-ultra-rare-points" class="block text-[11px] text-purple-300 mb-0.5">Ultra</label>
+                                        <input type="number" id="setting-ultra-rare-points" min="0" max="10000" step="10" value="300" class="w-full bg-gray-700 border border-gray-600 rounded px-2 py-1 text-xs text-gray-100">
+                                    </div>
+                                    <div>
+                                        <label for="setting-bingo-bonus" class="block text-[11px] text-amber-300 mb-0.5">BINGO</label>
+                                        <input type="number" id="setting-bingo-bonus" min="0" max="100000" step="50" value="1000" class="w-full bg-gray-700 border border-gray-600 rounded px-2 py-1 text-xs text-gray-100">
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Prediction-Only Settings -->
+                            <div id="setting-prediction-group" class="hidden bg-gray-900/60 p-3 rounded-md border border-gray-700/80 space-y-2">
+                                <p class="text-xs font-semibold uppercase tracking-wide text-purple-300">Prediction Rules</p>
+                                <div class="flex items-center justify-between gap-2">
+                                    <label for="setting-multi-condition-min" class="text-xs text-gray-300">Multi-condition min</label>
+                                    <input type="number" id="setting-multi-condition-min" min="0" max="49" value="5" class="w-16 bg-gray-700 border border-gray-600 rounded px-2 py-1 text-xs text-center text-gray-100">
+                                </div>
+                                <label class="flex items-center justify-between cursor-pointer">
+                                    <span class="text-xs text-gray-300">Lobby Veto &amp; Rewrite</span>
+                                    <input type="checkbox" id="setting-veto-enabled" class="w-4 h-4 accent-purple-500 cursor-pointer" checked>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Phrases / Setup Panel (mobile tab: phrases) -->
+                    <div id="create-phrases-panel" data-create-panel="phrases" class="flex flex-col gap-4 flex-grow min-h-0">
+                    <!-- Optional Set Name & Set-Load Mismatch Warning -->
+                    <div id="phrase-set-name-wrap" class="flex items-center gap-3">
+                        <label for="phrase-set-name-input" class="text-xs font-semibold uppercase tracking-wide text-gray-400 shrink-0">Set Name</label>
+                        <input id="phrase-set-name-input" type="text" dir="auto" maxlength="80" class="flex-grow bg-gray-800 border border-gray-600 rounded-md px-3 py-1.5 text-sm text-gray-100 placeholder-gray-500" placeholder="Optional name for saving to Recent Sets (e.g. Friday Stream)...">
+                    </div>
+                    <div id="set-load-warning" class="hidden bg-amber-900/50 border border-amber-500/70 text-amber-100 rounded-lg p-3 text-sm"></div>
+
+                    <div class="flex flex-col md:flex-row gap-4 flex-grow min-h-0">
+                        <div id="common-phrases-input-container" class="flex-grow bg-gray-800 p-4 sm:p-5 rounded-lg shadow-md flex flex-col">
+                            <label id="common-phrases-label" for="phrases-input" class="block text-sm font-medium text-gray-300 mb-2">Common Phrases (at least 25)</label>
+                            <textarea id="phrases-input" dir="auto" class="w-full p-3 border border-gray-600 rounded-md bg-gray-700 flex-grow min-h-[12rem] sm:min-h-[14rem]" placeholder="One per line..."></textarea>
                             <p id="phrase-count" class="text-sm text-gray-400 mt-2 text-left">0 phrases</p>
                         </div>
-                        <div id="rare-phrases-input-container" class="w-full md:w-1/3 bg-gray-800 p-6 rounded-lg shadow-md flex flex-col">
-                            <label for="rare-phrases-input" class="block text-sm font-medium text-purple-400 mb-2">Ultra Rare Phrases (at least 5)</label>
-                            <textarea id="rare-phrases-input" class="w-full p-3 border border-gray-600 rounded-md bg-gray-700 flex-grow" placeholder="One per line..."></textarea>
+                        <div id="shared-rares-input-container" class="hidden w-full md:w-1/4 bg-gray-800 p-4 sm:p-5 rounded-lg shadow-md flex-col">
+                            <label id="shared-rares-label" for="shared-rares-input" class="block text-sm font-medium text-teal-400 mb-2">Shared Rare Phrases (at least 5)</label>
+                            <textarea id="shared-rares-input" dir="auto" class="w-full p-3 border border-gray-600 rounded-md bg-gray-700 flex-grow min-h-[10rem] sm:min-h-[14rem]" placeholder="One per line..."></textarea>
+                            <p id="shared-rare-count" class="text-sm text-gray-400 mt-2 text-left">0 phrases</p>
+                        </div>
+                        <div id="rare-phrases-input-container" class="w-full md:w-1/3 bg-gray-800 p-4 sm:p-5 rounded-lg shadow-md flex-col">
+                            <label id="rare-phrases-label" for="rare-phrases-input" class="block text-sm font-medium text-purple-400 mb-2">Ultra Rare Phrases (at least 5)</label>
+                            <textarea id="rare-phrases-input" dir="auto" class="w-full p-3 border border-gray-600 rounded-md bg-gray-700 flex-grow min-h-[10rem] sm:min-h-[14rem]" placeholder="One per line..."></textarea>
                             <p id="rare-phrase-count" class="text-sm text-gray-400 mt-2 text-left">0 phrases</p>
                         </div>
                         
                         <!-- Social Mode Explanation -->
                         <div id="social-mode-explanation" class="hidden flex-grow bg-gray-800 p-6 rounded-lg shadow-md flex-col justify-center items-center text-center">
-                            <h3 class="text-3xl font-bold text-purple-400 mb-4">Ready to Draft?</h3>
-                            <p class="text-gray-300 text-lg mb-4 max-w-lg">In "Wasn't on my bingo this year", you don't need to provide phrases right now.</p>
-                            <p class="text-gray-300 text-lg mb-4 max-w-lg">Once you create the game and invite your friends, everyone will enter the <span class="font-bold text-blue-400">Drafting Phase</span> to write their own hyper-specific predictions.</p>
-                            <p class="text-gray-400">Click below to create the lobby and get the invite link!</p>
+                            <h3 class="text-2xl sm:text-3xl font-bold text-purple-400 mb-4">Ready to Draft?</h3>
+                            <p class="text-gray-300 text-base sm:text-lg mb-4 max-w-lg">In "Wasn't on my bingo this year", you don't need to provide phrases right now.</p>
+                            <p class="text-gray-300 text-base sm:text-lg mb-4 max-w-lg">Once you create the game and invite your friends, everyone will enter the <span class="font-bold text-blue-400">Drafting Phase</span> to write their own hyper-specific predictions.</p>
+                            <p class="text-gray-400 text-sm sm:text-base">Configure your settings in the Settings tab (or above on desktop), then click below to create the lobby!</p>
                         </div>
                     </div>
-                    <p id="error-message" class="text-red-500 mt-4 text-sm h-5 text-center"></p>
-                    <button id="create-game-btn" class="w-full bg-green-600 text-white font-bold py-3 px-6 rounded-lg hover:bg-green-700 transition-transform transform hover:scale-105 mt-4 disabled:bg-gray-500 disabled:cursor-not-allowed" disabled>Create Game & Get Link</button>
+                    </div>
+
+                    <div id="create-submit-footer" class="flex flex-col gap-2">
+                        <p id="error-message" class="text-red-500 text-sm min-h-[1.25rem] text-center"></p>
+                        <button id="create-game-btn" class="w-full bg-green-600 text-white font-bold py-3 px-6 rounded-lg hover:bg-green-700 transition-transform transform hover:scale-105 disabled:bg-gray-500 disabled:cursor-not-allowed" disabled>Create Game &amp; Get Link</button>
+                    </div>
                 </div>
-                <div class="w-full lg:w-80 flex-shrink-0 flex flex-col">
-                     <h2 class="text-2xl font-bold text-center mb-4">📜 Recent Phrase Sets</h2>
-                     <div id="recent-games" class="bg-gray-800 p-4 rounded-lg shadow-md overflow-y-auto flex-grow min-h-0"></div>
+                <div id="create-recent-panel" data-create-panel="sets" class="w-full lg:w-80 flex-shrink-0 flex flex-col">
+                     <div class="flex items-center justify-center gap-2 mb-3">
+                         <h2 id="recent-sets-heading" class="text-xl font-bold text-center">📜 Recent Phrase Sets</h2>
+                         <span id="recent-sets-type-badge" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-700 text-blue-100">Phrase</span>
+                     </div>
+                     <div id="recent-games" class="bg-gray-800 p-3 rounded-lg shadow-md overflow-y-auto flex-grow min-h-0 max-h-[calc(100dvh-11rem)] lg:max-h-[38rem]"></div>
                 </div>
             </div>
+
+            <!-- Mobile Bottom Nav: Create -->
+            <nav id="mobile-create-nav" aria-label="Create game sections" class="mobile-bottom-nav lg:hidden fixed bottom-0 inset-x-0 z-50 bg-gray-900/95 backdrop-blur border-t border-gray-700 flex items-stretch justify-around h-14 px-1">
+                <button type="button" data-action="mobile-view-tab" data-view="create" data-tab="phrases" class="mobile-nav-btn active flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-blue-400">
+                    <span class="text-base leading-none">📝</span>
+                    <span id="mobile-create-phrases-label">Phrases</span>
+                </button>
+                <button type="button" data-action="mobile-view-tab" data-view="create" data-tab="settings" class="mobile-nav-btn flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-gray-400">
+                    <span class="text-base leading-none">⚙️</span>
+                    <span>Settings</span>
+                </button>
+                <button type="button" data-action="mobile-view-tab" data-view="create" data-tab="sets" class="mobile-nav-btn flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-gray-400">
+                    <span class="text-base leading-none">📜</span>
+                    <span>Recent Sets</span>
+                </button>
+            </nav>
         </div>
         
         <!-- Join Game View -->
-        <div id="join-game-view" class="hidden w-full flex-grow flex flex-col">
-            <div class="grid grid-cols-1 lg:grid-cols-3 gap-8 flex-grow">
-                <div id="active-games-container" class="flex flex-col">
-                    <h2 class="text-3xl font-bold mb-4">My Active Games</h2>
-                    <div id="active-games-list" class="bg-gray-800 p-4 rounded-lg shadow-md overflow-y-auto flex-grow min-h-0">
+        <div id="join-game-view" data-mobile-tab="active" class="hidden w-full flex-grow flex flex-col pb-20 lg:pb-0">
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 lg:gap-8 flex-grow">
+                <div id="active-games-container" data-join-panel="active" class="flex flex-col">
+                    <h2 class="text-2xl lg:text-3xl font-bold mb-3 lg:mb-4">My Active Games</h2>
+                    <div id="active-games-list" class="bg-gray-800 p-4 rounded-lg shadow-md overflow-y-auto flex-grow min-h-0 max-h-[calc(100dvh-11rem)] lg:max-h-none">
                         <p class="text-gray-500 text-center py-4">No active games found.</p>
                     </div>
                 </div>
-                <div id="game-invites-container" class="flex flex-col">
-                    <h2 class="text-3xl font-bold mb-4">Game Invites</h2>
-                    <div id="game-invites-list" class="bg-gray-800 p-4 rounded-lg shadow-md overflow-y-auto flex-grow min-h-0">
+                <div id="game-invites-container" data-join-panel="invites" class="flex flex-col">
+                    <h2 class="text-2xl lg:text-3xl font-bold mb-3 lg:mb-4">Game Invites</h2>
+                    <div id="game-invites-list" class="bg-gray-800 p-4 rounded-lg shadow-md overflow-y-auto flex-grow min-h-0 max-h-[calc(100dvh-11rem)] lg:max-h-none">
                         <p class="text-gray-500 text-center py-4">No new game invites.</p>
                     </div>
                 </div>
-                <div class="flex flex-col space-y-8">
+                <div id="join-by-id-section" data-join-panel="byid" class="flex flex-col space-y-6 lg:space-y-8">
                     <div>
-                        <h2 class="text-3xl font-bold mb-4">Join a Game by ID</h2>
-                        <div class="bg-gray-800 p-6 rounded-lg shadow-md flex items-center space-x-4">
-                            <input id="join-by-id-input" type="text" class="flex-grow p-3 border border-gray-600 rounded-md bg-gray-700" placeholder="Enter Game ID or Link...">
-                            <button id="join-by-id-btn" class="bg-blue-600 text-white font-bold py-3 px-6 rounded-lg hover:bg-blue-700">Join</button>
+                        <h2 class="text-2xl lg:text-3xl font-bold mb-3 lg:mb-4">Join a Game by ID</h2>
+                        <div class="bg-gray-800 p-4 sm:p-6 rounded-lg shadow-md flex items-center gap-3">
+                            <input id="join-by-id-input" type="text" class="flex-grow min-w-0 p-3 border border-gray-600 rounded-md bg-gray-700 text-sm" placeholder="Enter Game ID or Link...">
+                            <button id="join-by-id-btn" class="bg-blue-600 text-white font-bold py-3 px-5 sm:px-6 rounded-lg hover:bg-blue-700 shrink-0">Join</button>
                         </div>
                     </div>
                 </div>
             </div>
+
+            <!-- Mobile Bottom Nav: Join -->
+            <nav id="mobile-join-nav" aria-label="Join game sections" class="mobile-bottom-nav lg:hidden fixed bottom-0 inset-x-0 z-50 bg-gray-900/95 backdrop-blur border-t border-gray-700 flex items-stretch justify-around h-14 px-1">
+                <button type="button" data-action="mobile-view-tab" data-view="join" data-tab="active" class="mobile-nav-btn active flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-blue-400">
+                    <span class="text-base leading-none">🎲</span>
+                    <span>Active Games</span>
+                </button>
+                <button type="button" data-action="mobile-view-tab" data-view="join" data-tab="invites" class="mobile-nav-btn relative flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-gray-400">
+                    <span class="relative text-base leading-none">📩<span id="mobile-join-invites-badge" class="hidden absolute -top-1.5 -right-3 bg-red-500 text-white text-[9px] font-bold rounded-full min-w-[16px] h-[16px] px-1 inline-flex items-center justify-center">0</span></span>
+                    <span>Invites</span>
+                </button>
+                <button type="button" data-action="mobile-view-tab" data-view="join" data-tab="byid" class="mobile-nav-btn flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-gray-400">
+                    <span class="text-base leading-none">🔗</span>
+                    <span>Join by ID</span>
+                </button>
+            </nav>
         </div>
 
         <!--link-game-view-->
@@ -198,7 +401,7 @@
 
         <!-- Draft Game View (Social Mode) -->
         <div id="draft-game-view" class="hidden flex-grow flex flex-col items-center py-4">
-            <div class="w-full max-w-6xl bg-gray-800/90 border border-gray-700 rounded-lg px-4 py-2.5 mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div class="w-full max-w-6xl bg-gray-800/90 border border-gray-700 rounded-lg px-4 py-2.5 mb-3 flex flex-wrap items-center justify-between gap-3">
                 <div class="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-gray-300">
                     <span>Game ID: <span id="draft-game-id-display" class="font-mono bg-gray-700 px-2 py-0.5 rounded text-gray-100"></span></span>
                     <button data-action="copy-game-id-btn" class="text-xs bg-blue-600 text-white font-bold py-1 px-2.5 rounded hover:bg-blue-700 transition">Copy ID</button>
@@ -206,15 +409,26 @@
                 </div>
                 <div id="draft-players-bar" class="flex flex-wrap items-center gap-1.5"></div>
             </div>
-            <p class="text-gray-300 text-center max-w-2xl mb-2">Fill in your 25 hyper-specific predictions. The lobby will vote to veto generic ones!</p>
-            <div class="bg-gray-800 p-4 rounded-lg mb-6 max-w-2xl text-sm border-l-4 border-blue-500">
+            <div id="draft-settings-summary" class="w-full max-w-6xl flex flex-wrap items-center justify-center gap-1.5 mb-3"></div>
+            <p class="text-gray-300 text-center max-w-2xl mb-2">Fill in your <span id="draft-grid-total" class="font-bold text-white">25</span> hyper-specific predictions. <span id="draft-veto-note">The lobby will vote to veto generic ones!</span></p>
+            <div id="draft-multi-rule-box" class="bg-gray-800 p-4 rounded-lg mb-4 max-w-2xl text-sm border-l-4 border-blue-500">
                 <p class="font-bold mb-1">Multi-Condition Rule:</p>
-                <p>At least 5 of your squares MUST contain multiple conditions using the word <span class="font-bold text-blue-400">"and"</span> or <span class="font-bold text-blue-400">"ו"</span> (e.g., "A billionaire goes to space AND the rocket malfunctions").</p>
+                <p>At least <span id="draft-multi-min-text" class="font-bold text-white">5</span> of your squares MUST contain multiple conditions using the word <span class="font-bold text-blue-400">"and"</span> or <span class="font-bold text-blue-400">"ו"</span> (e.g., "A billionaire goes to space AND the rocket malfunctions").</p>
                 <p class="mt-2 text-gray-400">Multi-condition squares: <span id="multi-condition-count" class="font-bold text-red-500">0 / 5</span></p>
+            </div>
+
+            <!-- Saved Prediction Sets Loader -->
+            <div class="w-full max-w-2xl mb-4">
+                <button id="draft-recent-sets-toggle" type="button" class="w-full bg-gray-800 hover:bg-gray-700 border border-purple-500/50 text-purple-200 text-xs font-bold py-2 px-4 rounded-lg flex items-center justify-between transition">
+                    <span>📜 Load Saved Prediction Set</span>
+                    <span class="text-gray-400">Toggle ▾</span>
+                </button>
+                <div id="draft-recent-sets-list" class="hidden mt-2 bg-gray-800/90 border border-gray-700 rounded-lg p-3 space-y-2 max-h-56 overflow-y-auto"></div>
+                <div id="draft-set-load-warning" class="hidden mt-2 bg-amber-900/50 border border-amber-500/70 text-amber-100 rounded-lg p-3 text-xs"></div>
             </div>
             
             <div id="draft-board-container" class="grid grid-cols-1 md:grid-cols-5 gap-2 w-full max-w-6xl mb-6">
-                <!-- 25 textareas will be injected here via JS -->
+                <!-- Textareas injected dynamically per grid size -->
             </div>
             
             <div class="flex gap-4">
@@ -224,35 +438,36 @@
         </div>
 
         <!-- Social Lobby & Veto View -->
-        <div id="lobby-game-view" class="hidden flex-grow flex flex-col p-4 md:p-6">
-            <div class="flex flex-wrap justify-between items-center gap-3 mb-6">
-                <div class="flex flex-wrap items-center gap-2 text-sm text-gray-400">
-                    <span>Game ID: <span id="lobby-game-id-display" class="font-mono bg-gray-700 px-2 py-0.5 rounded text-gray-100"></span></span>
+        <div id="lobby-game-view" data-mobile-tab="players" class="hidden flex-grow flex flex-col p-2 sm:p-4 md:p-6 pb-20 lg:pb-6">
+            <div class="flex flex-wrap justify-between items-center gap-2 sm:gap-3 mb-3">
+                <div class="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-gray-400">
+                    <span>ID: <span id="lobby-game-id-display" class="font-mono bg-gray-700 px-2 py-0.5 rounded text-gray-100"></span></span>
                     <button data-action="copy-game-id-btn" class="text-xs bg-blue-600 text-white font-bold py-1 px-2.5 rounded hover:bg-blue-700 transition">Copy ID</button>
                 </div>
                 <div class="flex items-center gap-2">
-                    <button data-action="open-in-game-invite" class="bg-purple-600 hover:bg-purple-700 text-white font-bold py-2 px-4 rounded transition text-sm">Invite Friends</button>
+                    <button data-action="open-in-game-invite" class="bg-purple-600 hover:bg-purple-700 text-white font-bold py-1.5 sm:py-2 px-3 sm:px-4 rounded transition text-xs sm:text-sm">Invite Friends</button>
                     <div id="manager-controls" class="hidden flex gap-2">
-                        <button id="force-start-btn" class="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-4 rounded transition text-sm">Start Game Now</button>
+                        <button id="force-start-btn" class="bg-green-600 hover:bg-green-700 text-white font-bold py-1.5 sm:py-2 px-3 sm:px-4 rounded transition text-xs sm:text-sm">Start Game Now</button>
                     </div>
                 </div>
             </div>
+            <div id="lobby-settings-summary" class="flex flex-wrap items-center gap-1.5 mb-4 sm:mb-5 bg-gray-800/70 border border-gray-700 rounded-lg px-3 py-2"></div>
             
-            <div class="grid grid-cols-1 lg:grid-cols-3 gap-8 flex-grow">
-                <div class="lg:col-span-1 flex flex-col">
-                    <h3 class="text-2xl font-bold mb-4">Players</h3>
-                    <div id="lobby-players-list" class="bg-gray-800 p-4 rounded-lg shadow-md flex-grow overflow-y-auto space-y-2 h-[30rem]">
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 lg:gap-8 flex-grow">
+                <div id="lobby-players-panel" data-lobby-panel="players" class="lg:col-span-1 flex flex-col">
+                    <h3 class="text-xl lg:text-2xl font-bold mb-3 lg:mb-4">Players</h3>
+                    <div id="lobby-players-list" class="bg-gray-800 p-4 rounded-lg shadow-md flex-grow overflow-y-auto space-y-2 max-h-[calc(100dvh-16rem)] lg:max-h-none lg:h-[30rem]">
                         <!-- Player readiness and kick buttons -->
                     </div>
                 </div>
                 
-                <div class="lg:col-span-2 flex flex-col">
-                    <h3 class="text-2xl font-bold mb-4 text-purple-400">Anonymous Jury Review</h3>
-                    <p class="text-gray-400 mb-4">Review submitted boards. If a square is too generic or guaranteed, VETO it.</p>
-                    <div class="flex border-b border-gray-700 mb-4">
-                        <button id="prev-board-btn" class="px-4 py-2 bg-gray-800 text-gray-300 hover:text-white disabled:opacity-50">&larr; Prev Board</button>
+                <div id="lobby-review-panel" data-lobby-panel="review" class="lg:col-span-2 flex flex-col">
+                    <h3 class="text-xl lg:text-2xl font-bold mb-2 lg:mb-4 text-purple-400">Anonymous Jury Review</h3>
+                    <p class="text-gray-400 text-xs sm:text-sm mb-3 lg:mb-4">Review submitted boards. If a square is too generic or guaranteed, VETO it.</p>
+                    <div class="flex border-b border-gray-700 mb-3 lg:mb-4 text-xs sm:text-sm">
+                        <button id="prev-board-btn" class="px-3 sm:px-4 py-2 bg-gray-800 text-gray-300 hover:text-white disabled:opacity-50">&larr; Prev</button>
                         <div id="current-board-label" class="flex-grow text-center py-2 font-bold text-gray-400">Board 1 of X</div>
-                        <button id="next-board-btn" class="px-4 py-2 bg-gray-800 text-gray-300 hover:text-white disabled:opacity-50">Next Board &rarr;</button>
+                        <button id="next-board-btn" class="px-3 sm:px-4 py-2 bg-gray-800 text-gray-300 hover:text-white disabled:opacity-50">Next &rarr;</button>
                     </div>
                     
                     <div id="veto-board-container" class="grid grid-cols-1 md:grid-cols-5 gap-2 w-full flex-grow">
@@ -260,70 +475,162 @@
                     </div>
                 </div>
             </div>
+
+            <!-- Mobile Bottom Nav: Lobby -->
+            <nav id="mobile-lobby-nav" aria-label="Lobby sections" class="mobile-bottom-nav lg:hidden fixed bottom-0 inset-x-0 z-50 bg-gray-900/95 backdrop-blur border-t border-gray-700 flex items-stretch justify-around h-14 px-1">
+                <button type="button" data-action="mobile-view-tab" data-view="lobby" data-tab="players" class="mobile-nav-btn active flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-blue-400">
+                    <span class="text-base leading-none">👥</span>
+                    <span>Players</span>
+                </button>
+                <button type="button" data-action="mobile-view-tab" data-view="lobby" data-tab="review" class="mobile-nav-btn flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-gray-400">
+                    <span class="text-base leading-none">🔍</span>
+                    <span>Jury Review</span>
+                </button>
+            </nav>
         </div>
 
         <!--board-game-view-->
-        <div id="board-game-view" class="hidden flex-grow flex flex-col">
-            <p id="game-mode-hint" class="text-xs sm:text-sm text-blue-200 bg-gray-800/90 border border-gray-700 rounded-lg px-4 py-2 mb-3 text-center"></p>
-            <div id="board-grid-container" class="grid grid-cols-1 lg:grid-cols-[200px_1fr_256px] gap-6 h-full">
+        <div id="board-game-view" data-mobile-tab="board" class="hidden flex-grow flex flex-col pb-20 lg:pb-0">
+            <p id="game-mode-hint" class="hidden lg:block text-xs sm:text-sm text-blue-200 bg-gray-800/90 border border-gray-700 rounded-lg px-4 py-2 mb-3 text-center"></p>
+
+            <!-- Mobile inline vote alert banner (never overlaps board or bottom bar) -->
+            <button id="mobile-vote-alert-banner" type="button" data-action="mobile-tab-claims" class="hidden lg:hidden w-full mb-2 bg-red-600/90 hover:bg-red-600 border border-red-400/70 text-white text-xs font-bold py-2 px-3 rounded-lg flex items-center justify-center gap-2 shadow transition">
+                <span class="w-2 h-2 rounded-full bg-white animate-ping inline-block"></span>
+                <span id="mobile-vote-alert-text">1 claim needs your vote — Tap to review</span>
+            </button>
+
+            <div id="board-workspace" class="flex flex-col lg:flex-row gap-4 lg:gap-5 flex-grow items-stretch w-full">
+            <div id="board-grid-container" class="flex-1 min-w-0 w-full grid grid-cols-1 lg:grid-cols-[200px_1fr_256px] gap-4 lg:gap-6 h-full">
                 
                 <!-- Column 1: Active Claims (Only visible in Social or Phrase w/ Voting) -->
-                <div id="board-col-claims" class="hidden order-3 lg:order-1 flex flex-col">
-                     <div id="active-claims-section" class="hidden flex flex-col flex-grow">
-                         <h2 class="text-2xl font-bold text-center mb-4 text-yellow-400">Active Claims</h2>
-                         <div id="active-claims-list" class="bg-gray-800 p-4 rounded-lg shadow-md space-y-3 h-[34rem] overflow-y-auto"></div>
+                <div id="board-col-claims" data-mobile-panel="claims" class="hidden order-3 lg:order-1 flex-col">
+                     <div id="active-claims-section" class="hidden flex-col flex-grow">
+                         <h2 class="text-xl lg:text-2xl font-bold text-center mb-2 lg:mb-4 text-yellow-400">Active Claims</h2>
+                         <div id="active-claims-list" class="bg-gray-800 p-3 sm:p-4 rounded-lg shadow-md space-y-3 max-h-[65dvh] lg:max-h-none lg:h-[34rem] overflow-y-auto"></div>
                      </div>
                 </div>
 
-                <!-- Column 2: Caller / Ultra Rare -->
-                <div id="board-col-rare" class="order-2 lg:order-2 flex flex-col">
+                <!-- Column 2: Caller / Shared Rare & Ultra Rare -->
+                <div id="board-col-rare" data-mobile-panel="rares" class="order-2 lg:order-2 flex flex-col gap-4">
+                     <!-- Phrase Mode: Shared Rare -->
+                     <div id="shared-rares-section" class="hidden flex-col h-fit">
+                         <h2 id="shared-rares-heading" class="text-lg lg:text-xl font-bold text-center mb-2 lg:mb-3 text-teal-400">Shared Rare</h2>
+                         <div id="shared-rares-container" class="bg-gray-800 p-3 sm:p-4 rounded-lg shadow-md space-y-2.5 max-h-[42dvh] lg:max-h-[22rem] overflow-y-auto"></div>
+                     </div>
+
                      <!-- Phrase Mode: Ultra Rare -->
                      <div id="rare-phrases-section" class="flex flex-col h-fit">
-                         <h2 class="text-2xl font-bold text-center mb-4 text-purple-400">Ultra Rare</h2>
-                         <div id="rare-phrases-container" class="bg-gray-800 p-4 rounded-lg shadow-md space-y-3 max-h-[34rem] overflow-y-auto"></div>
+                         <h2 id="ultra-rares-heading" class="text-lg lg:text-xl font-bold text-center mb-2 lg:mb-3 text-purple-400">Ultra Rare</h2>
+                         <div id="rare-phrases-container" class="bg-gray-800 p-3 sm:p-4 rounded-lg shadow-md space-y-2.5 sm:space-y-3 max-h-[42dvh] lg:max-h-[22rem] overflow-y-auto"></div>
                      </div>
                      
                      <!-- Classic Mode: Caller UI -->
-                     <div id="caller-ui-section" class="hidden flex flex-col flex-grow">
-                         <h2 class="text-2xl font-bold text-center mb-4 text-green-400">Caller</h2>
+                     <div id="caller-ui-section" class="hidden flex-col flex-grow">
+                         <h2 class="text-xl lg:text-2xl font-bold text-center mb-2 lg:mb-4 text-green-400">Caller</h2>
                          <div class="bg-gray-800 p-4 rounded-lg shadow-md flex flex-col items-center mb-4">
                              <p class="text-sm text-gray-400 mb-2">Current Draw</p>
                              <div id="current-draw-display" class="text-2xl font-bold text-white text-center min-h-[4rem] flex items-center justify-center mb-4 break-words w-full">--</div>
                              <button id="draw-next-btn" data-action="draw-next" class="hidden w-full bg-green-600 text-white font-bold py-3 px-4 rounded-lg hover:bg-green-700 transition transform hover:scale-105">Draw Next</button>
                          </div>
                          <h3 class="text-lg font-bold text-gray-300 mb-2">Previous Draws</h3>
-                         <div id="previous-draws-container" class="bg-gray-800 p-4 rounded-lg shadow-md space-y-2 h-[20rem] overflow-y-auto text-center text-gray-300"></div>
+                         <div id="previous-draws-container" class="bg-gray-800 p-3 sm:p-4 rounded-lg shadow-md space-y-2 max-h-[40dvh] lg:max-h-none lg:h-[20rem] overflow-y-auto text-center text-gray-300"></div>
                      </div>
                 </div>
                 
-                <div class="order-1 lg:order-3 flex flex-col items-center">
-                    <div class="flex flex-wrap items-center justify-center gap-2 text-sm text-gray-400 mb-2">
-                        <span>Game ID: <span id="game-id-display" class="font-mono bg-gray-700 px-2 py-0.5 rounded text-gray-200"></span></span>
-                        <button id="copy-game-id-btn" class="text-xs bg-blue-600 text-white font-bold py-1 px-2.5 rounded hover:bg-blue-700 transition">Copy</button>
-                        <button data-action="open-in-game-invite" class="text-xs bg-purple-600 text-white font-bold py-1 px-2.5 rounded hover:bg-purple-700 transition">Invite Friends</button>
+                <div id="board-col-main" data-mobile-panel="board" class="order-1 lg:order-3 flex flex-col items-center w-full min-w-0">
+                    <div class="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 text-xs sm:text-sm text-gray-400 mb-2 w-full">
+                        <span class="truncate max-w-[140px] sm:max-w-none">ID: <span id="game-id-display" class="font-mono bg-gray-700 px-1.5 sm:px-2 py-0.5 rounded text-gray-200"></span></span>
+                        <button id="copy-game-id-btn" class="text-xs bg-blue-600 text-white font-bold py-1 px-2 sm:px-2.5 rounded hover:bg-blue-700 transition">Copy</button>
+                        <button data-action="open-in-game-invite" class="text-xs bg-purple-600 text-white font-bold py-1 px-2 sm:px-2.5 rounded hover:bg-purple-700 transition">Invite</button>
+                        <button id="open-rules-btn" data-action="open-rules-modal" class="text-xs bg-gray-700 hover:bg-gray-600 border border-gray-500 text-gray-100 font-bold py-1 px-2 sm:px-2.5 rounded transition">⚙️ Rules</button>
+                        <button id="chat-toggle-btn" data-action="toggle-chat" class="hidden lg:inline-flex relative text-xs bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-1 px-2.5 rounded transition items-center gap-1">
+                            <span>💬 Chat</span>
+                            <span id="chat-unread-badge" class="hidden bg-blue-500 text-white text-[10px] font-bold rounded-full min-w-[18px] h-[18px] px-1 inline-flex items-center justify-center">0</span>
+                        </button>
                     </div>
-                    <div class="max-w-lg w-full mx-auto">
-                        <div id="bingo-card-container" class="bingo-card shadow-lg p-2 rounded-lg bg-gray-800"></div>
+                    <div id="board-settings-pills" class="hidden lg:flex flex-wrap items-center justify-center gap-1.5 mb-2"></div>
+                    <div id="board-card-wrapper" class="max-w-lg w-full mx-auto">
+                        <div id="bingo-card-container" class="bingo-card shadow-lg p-1.5 sm:p-2 rounded-lg bg-gray-800"></div>
                     </div>
-                    <div class="sticky bottom-3 z-20 text-center mt-4">
-                         <button id="bingo-btn" class="bg-gradient-to-r from-amber-500 to-orange-500 text-white font-bold py-3 px-10 rounded-full shadow-lg hover:shadow-xl transition-all transform hover:scale-105 text-2xl tracking-wider">BINGO!</button>
+                    <div id="bingo-btn-bar" class="sticky bottom-16 lg:bottom-3 z-20 text-center mt-3 sm:mt-4">
+                         <button id="bingo-btn" class="bg-gradient-to-r from-amber-500 to-orange-500 text-white font-bold py-2.5 px-8 sm:py-3 sm:px-10 rounded-full shadow-lg hover:shadow-xl transition-all transform hover:scale-105 text-xl sm:text-2xl tracking-wider">BINGO!</button>
                     </div>
-                     <p class="text-sm text-gray-400 mt-3 text-center">
-                        Playing as: <strong id="player-name-display" class="font-mono bg-gray-700 px-2 py-1 rounded"></strong>
+                     <p class="text-xs sm:text-sm text-gray-400 mt-2 sm:mt-3 text-center">
+                        Playing as: <strong id="player-name-display" class="font-mono bg-gray-700 px-2 py-0.5 sm:py-1 rounded"></strong>
                         <span id="score-display-wrapper">
-                            <span class="mx-2">|</span>
-                            Score: <strong id="player-score-display" class="font-mono bg-gray-700 px-2 py-1 rounded">0</strong>
+                            <span class="mx-1.5 sm:mx-2">|</span>
+                            Score: <strong id="player-score-display" class="font-mono bg-gray-700 px-2 py-0.5 sm:py-1 rounded">0</strong>
                         </span>
                      </p>
                 </div>
-                <div class="order-4 lg:order-4 flex flex-col">
-                    <div class="flex justify-between items-center mb-4">
-                         <h2 class="text-2xl font-bold">Live Progress</h2>
+                <div id="board-col-players" data-mobile-panel="players" class="order-4 lg:order-4 flex flex-col">
+                    <div class="flex justify-between items-center mb-2 lg:mb-4">
+                         <h2 class="text-xl lg:text-2xl font-bold">Live Progress</h2>
                          <button id="manage-bans-btn" class="hidden text-xs bg-red-600 hover:bg-red-700 text-white font-bold py-1 px-3 rounded shadow transition">Manage Bans</button>
                      </div>
-                     <div id="live-players-container" class="bg-gray-800 p-4 rounded-lg shadow-md h-[45rem] overflow-y-auto space-y-4"></div>
+                     <div id="live-players-container" class="bg-gray-800 p-3 sm:p-4 rounded-lg shadow-md max-h-[65dvh] lg:max-h-none lg:h-[45rem] overflow-y-auto space-y-3 sm:space-y-4"></div>
                 </div>
             </div>
+
+            <!-- Phone Chat Drawer Backdrop (leaves bottom navbar visible & clickable) -->
+            <div id="chat-drawer-backdrop" class="hidden fixed inset-x-0 top-0 bottom-14 bg-black/65 z-30 lg:hidden"></div>
+
+            <!-- In-Game Chat: Desktop Side Panel / Phone Slide-Up Drawer above bottom nav -->
+            <aside id="chat-panel" class="hidden fixed inset-x-0 bottom-14 h-[calc(74dvh-3.5rem)] max-h-[560px] z-40 rounded-t-2xl border-t border-gray-600 bg-gray-800 shadow-2xl flex-col lg:static lg:z-auto lg:w-72 xl:w-80 lg:h-[46rem] lg:max-h-none lg:rounded-lg lg:border lg:border-gray-700 lg:shadow-md shrink-0 overflow-hidden">
+                <div class="flex items-center justify-between px-3.5 py-2.5 bg-gray-900/80 border-b border-gray-700 shrink-0">
+                    <div class="flex items-center gap-2 min-w-0">
+                        <span class="font-bold text-sm text-indigo-300 shrink-0">💬 Game Chat</span>
+                        <span id="chat-header-unread-badge" class="hidden bg-blue-500 text-white text-[10px] font-bold rounded-full px-1.5 py-0.5">0</span>
+                        <button id="chat-muted-list-btn" type="button" class="hidden text-[10px] bg-red-900/70 hover:bg-red-800 border border-red-500/50 text-red-200 font-semibold px-1.5 py-0.5 rounded truncate">🔇 Muted (0)</button>
+                    </div>
+                    <button id="chat-close-btn" type="button" title="Close chat" class="text-gray-400 hover:text-white text-xl font-bold leading-none px-1.5">&times;</button>
+                </div>
+                <div class="relative flex-grow min-h-0 flex flex-col">
+                    <div id="chat-messages-list" class="flex-grow overflow-y-auto p-3 space-y-2"></div>
+                    <button id="chat-jump-bottom-btn" type="button" class="hidden absolute bottom-2 left-1/2 -translate-x-1/2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold py-1 px-3 rounded-full shadow-lg border border-indigo-400/50 transition">
+                        ↓ New messages
+                    </button>
+                </div>
+                <div class="relative p-2.5 border-t border-gray-700 bg-gray-900/70 shrink-0">
+                    <div id="chat-muted-notice" class="hidden mb-2 bg-red-900/50 border border-red-500/60 text-red-200 text-[11px] rounded px-2.5 py-1.5 text-center">
+                        🔇 You are muted by an admin. You cannot send messages and your previous messages are hidden from other players.
+                    </div>
+                    <div id="chat-mention-dropdown" class="hidden absolute bottom-full left-2.5 right-2.5 mb-1 bg-gray-900 border border-gray-600 rounded-lg shadow-xl overflow-hidden z-20 max-h-40 overflow-y-auto"></div>
+                    <div class="flex items-center justify-between mb-1 min-h-[14px]">
+                        <span id="chat-rate-error" class="hidden text-[11px] text-amber-400"></span>
+                        <span id="chat-char-count" class="hidden text-[10px] text-gray-400 ml-auto"></span>
+                    </div>
+                    <div class="flex items-end gap-2">
+                        <textarea id="chat-input" dir="auto" rows="1" maxlength="500" class="flex-grow bg-gray-700 border border-gray-600 focus:border-indigo-400 focus:outline-none rounded-lg px-3 py-2 text-xs sm:text-sm text-gray-100 placeholder-gray-400 resize-none max-h-24" placeholder="Type a message or @mention..."></textarea>
+                        <button id="chat-send-btn" type="button" class="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs py-2 px-3.5 rounded-lg transition shrink-0">Send</button>
+                    </div>
+                </div>
+            </aside>
+            </div>
+
+            <!-- Mobile Bottom Navigation Bar (always visible above chat drawer; hidden on desktop lg+) -->
+            <nav id="mobile-board-nav" aria-label="Game panels" class="lg:hidden fixed bottom-0 inset-x-0 z-50 bg-gray-900/95 backdrop-blur border-t border-gray-700 flex items-stretch justify-around h-14 px-1">
+                <button id="mobile-tab-btn-board" type="button" data-action="mobile-tab-board" class="mobile-nav-btn active flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-blue-400">
+                    <span class="text-base leading-none">🎯</span>
+                    <span>Board</span>
+                </button>
+                <button id="mobile-tab-btn-claims" type="button" data-action="mobile-tab-claims" class="hidden mobile-nav-btn relative flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-gray-400">
+                    <span class="relative text-base leading-none">⚖️<span id="mobile-nav-claims-badge" class="hidden absolute -top-1.5 -right-3 bg-red-500 text-white text-[9px] font-bold rounded-full min-w-[16px] h-[16px] px-1 inline-flex items-center justify-center">0</span></span>
+                    <span>Claims</span>
+                </button>
+                <button id="mobile-tab-btn-rares" type="button" data-action="mobile-tab-rares" class="hidden mobile-nav-btn flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-gray-400">
+                    <span id="mobile-tab-rares-icon" class="text-base leading-none">✨</span>
+                    <span id="mobile-tab-rares-label">Rares</span>
+                </button>
+                <button id="mobile-tab-btn-players" type="button" data-action="mobile-tab-players" class="mobile-nav-btn flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-gray-400">
+                    <span class="text-base leading-none">👥</span>
+                    <span>Players</span>
+                </button>
+                <button id="mobile-tab-btn-chat" type="button" data-action="toggle-chat" class="mobile-nav-btn relative flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-gray-400">
+                    <span class="relative text-base leading-none">💬<span id="mobile-nav-chat-badge" class="hidden absolute -top-1.5 -right-3 bg-blue-500 text-white text-[9px] font-bold rounded-full min-w-[16px] h-[16px] px-1 inline-flex items-center justify-center">0</span></span>
+                    <span>Chat</span>
+                </button>
+            </nav>
         </div>
         
         <!-- Modals -->
@@ -358,14 +665,14 @@
             </div>
         </div>
 
-        <!-- Floating Vote Needed Pill (for focused / scrolled-away players) -->
-        <button id="vote-needed-pill" class="hidden fixed bottom-5 left-5 z-40 bg-red-600 hover:bg-red-700 text-white font-bold text-sm py-2.5 px-4 rounded-full shadow-xl border border-red-400/60 flex items-center gap-2 transition transform hover:scale-105">
+        <!-- Floating Vote Needed Pill (Desktop lg+ only; mobile uses inline non-overlapping alert + bottom bar badge) -->
+        <button id="vote-needed-pill" class="hidden fixed bottom-5 left-5 z-40 bg-red-600 hover:bg-red-700 text-white font-bold text-sm py-2.5 px-4 rounded-full shadow-xl border border-red-400/60 items-center gap-2 transition transform hover:scale-105">
             <span class="w-2.5 h-2.5 rounded-full bg-white animate-ping inline-block"></span>
             <span id="vote-needed-pill-text">1 claim needs your vote</span>
         </button>
 
-        <!-- Non-blocking Toast Notifications -->
-        <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm w-[calc(100%-2.5rem)] pointer-events-none"></div>
+        <!-- Non-blocking Toast Notifications (top on phone so it never covers BINGO button, bottom-right on desktop) -->
+        <div id="toast-container" class="fixed top-14 lg:top-auto lg:bottom-5 right-3 sm:right-5 z-50 flex flex-col gap-2 max-w-sm w-[calc(100%-1.5rem)] sm:w-[calc(100%-2.5rem)] pointer-events-none"></div>
     </div>
     
     <script type="module" src="script.js"></script>

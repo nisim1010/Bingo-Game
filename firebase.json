@@ -8,6 +8,8 @@
       "functions/**",
       "versions/**",
       "*.zip",
+      "PROJECT_NOTES.md",
+      "GEMINI.md",
       "server.ps1",
       "*.log"
     ]

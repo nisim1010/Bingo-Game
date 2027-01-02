@@ -7,12 +7,15 @@ export const state = {
     gameMode: 'phrase',
     isRegisterMode: false,
     unsubscribe: {},
-    leaderboardMode: 'global',
     leaderboardData: [],
     leaderboardPermissionDenied: false,
     friendsList: [],
+    friendsData: [],
+    userPhraseSets: [],
     activeClaims: [],
     pendingInviteCount: 0,
+    unreadChatCount: 0,
+    unreadChatMentions: 0,
     currentPlayers: [],
     currentGameData: null,
     lastCompletedGameId: null,
@@ -40,6 +43,7 @@ export function clearGameListeners() {
     clearListener('players');
     clearListener('claims');
     clearListener('myClaims');
+    clearListener('chat');
     clearListener('heartbeat');
     clearListener('claimTimer');
 }
@@ -60,11 +64,7 @@ export function navigate(stage) {
         if (stage === 'home') {
             window.history.pushState({}, '', window.location.pathname);
             import('./game.js').then(g => {
-                if (state.currentUser && !state.unsubscribe.leaderboard) {
-                    g.listenForLeaderboardUpdates();
-                } else {
-                    g.renderLeaderboard();
-                }
+                g.listenForLeaderboardUpdates();
             });
         }
     }

@@ -133,19 +133,19 @@ export function listenForFriendsAndRequests(uid) {
             // Handle Friends List
             const friends = userData.friends || [];
             state.friendsList = friends;
-            if(friends.length > 0) {
-                const friendPromises = friends.map(id => getDoc(doc(db, "users", id)));
+            if (friends.length > 0) {
+                const friendPromises = friends.map(id => getDoc(doc(db, "users", id)).catch(() => null));
                 const friendDocs = await Promise.all(friendPromises);
-                cachedFriendsData = friendDocs.filter(d => d.exists()).map(d => ({id: d.id, ...d.data()}));
+                cachedFriendsData = friendDocs.filter(d => d && d.exists()).map(d => ({ id: d.id, ...d.data() }));
+                state.friendsData = cachedFriendsData;
                 renderFriendsList(cachedFriendsData);
             } else {
                 cachedFriendsData = [];
+                state.friendsData = [];
                 renderFriendsList([]);
             }
             
-            if (state.leaderboardMode === 'friends') {
-                game.renderLeaderboard();
-            }
+            game.renderLeaderboard();
 
             // Handle Game Invites
             gameInvites = userData.gameInvites || [];
@@ -162,12 +162,36 @@ function getPendingVotesCount() {
     return state.activeClaims.filter(claim => {
         if (claim.playerId === state.playerId) return false;
         if (claim.votes && claim.votes[state.playerId] !== undefined) return false;
-        if (claim.isRare && state.currentGameData?.rarePhrases?.[claim.squareIndex]?.state === 'claimed' &&
+        if (claim.isRare && (claim.rareTier || 'ultra') === 'ultra' && state.currentGameData?.rarePhrases?.[claim.squareIndex]?.state === 'claimed' &&
             state.currentGameData.rarePhrases[claim.squareIndex].claimedBy === state.playerId) {
             return false;
         }
         return true;
     }).length;
+}
+
+export async function refreshFriendsData() {
+    if (!state.currentUser) {
+        cachedFriendsData = [];
+        state.friendsData = [];
+        return [];
+    }
+    const friends = Array.isArray(state.friendsList) ? state.friendsList : [];
+    if (friends.length === 0) {
+        cachedFriendsData = [];
+        state.friendsData = [];
+        return [];
+    }
+    try {
+        const friendDocs = await Promise.all(friends.map(id => getDoc(doc(db, "users", id)).catch(() => null)));
+        cachedFriendsData = friendDocs.filter(d => d && d.exists()).map(d => ({ id: d.id, ...d.data() }));
+        state.friendsData = cachedFriendsData;
+        renderFriendsList(cachedFriendsData);
+        return cachedFriendsData;
+    } catch (err) {
+        console.warn("Could not refresh friends data:", err.code || err.message);
+        return cachedFriendsData;
+    }
 }
 
 export async function openInGameInviteModal() {
@@ -185,15 +209,9 @@ export async function openInGameInviteModal() {
 export async function sendGameInvite(friendId, gameId, triggerBtn = null) {
     if (!state.currentUser || !gameId) return;
 
-    const friendRef = doc(db, "users", friendId);
     try {
-        await updateDoc(friendRef, {
-            gameInvites: arrayUnion({
-                gameId: gameId,
-                from: state.currentUser.displayName,
-                timestamp: new Date()
-            })
-        });
+        const inviteReq = httpsCallable(functions, 'sendGameInvite');
+        await inviteReq({ friendId, gameId });
         if (triggerBtn) {
             triggerBtn.disabled = true;
             triggerBtn.textContent = 'Sent!';
@@ -205,7 +223,7 @@ export async function sendGameInvite(friendId, gameId, triggerBtn = null) {
         }
     } catch (error) {
         console.error("Error sending game invite:", error);
-        showMessage("Error", "Could not send invite.");
+        showMessage("Error", error?.message || "Could not send invite.");
     }
 }
 

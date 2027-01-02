@@ -1,11 +1,13 @@
 import { initializeFirebase, auth, db } from './firebase.js';
-import { assignUIElements, ui, updateAuthUI, openAuthModal, setupAuthModal, showMessage, switchTab, renderInviteModal, switchLeaderboardMode, openResetPasswordModal, openManageBansModal, initSoundToggle, toggleSound } from './ui.js';
+import { assignUIElements, ui, updateAuthUI, openAuthModal, setupAuthModal, showMessage, switchTab, renderInviteModal, openResetPasswordModal, openManageBansModal, openRulesModal, setMobileBoardTab, setMobileViewTab, toggleMobileHeaderMenu, initSoundToggle, toggleSound } from './ui.js';
 import * as game from './game.js';
 import * as profile from './profile.js';
 import * as friends from './friends.js';
 import { onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, updateProfile } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
 import { doc, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 import { state, navigate, clearListener } from './stateManager.js';
+import { resetPhraseSetMigrationFlag } from './phraseSets.js';
+import { initNotificationListeners, syncPushTokenIfOptedIn, setPendingDeepLinkPanel, cleanupPushTokenOnLogout } from './notifications.js';
 
 let pendingDisplayName = null;
 
@@ -15,6 +17,7 @@ function init() {
     initSoundToggle();
     setupEventListeners();
     initializeFirebase();
+    initNotificationListeners();
 
     onAuthStateChanged(auth, async (user) => {
         if (user) {
@@ -54,10 +57,16 @@ function init() {
             // Always re-attach leaderboard & recent games listeners once authenticated
             game.listenForLeaderboardUpdates();
             game.listenForRecentGames();
+            // Silently refresh FCM token ONLY if user already opted in & granted permission
+            syncPushTokenIfOptedIn(user.uid, userData);
         } else {
             state.currentUser = null;
             state.playerId = null;
             state.pendingInviteCount = 0;
+            state.friendsList = [];
+            state.friendsData = [];
+            state.userPhraseSets = [];
+            resetPhraseSetMigrationFlag();
             updateAuthUI(false, null);
             
             clearListener('friendsUser');
@@ -82,14 +91,35 @@ function setupEventListeners() {
         }
 
         const target = event.target.closest('button, [data-action]');
-        if (!target) return;
+        if (!target) {
+            if (!event.target.closest('#auth-container')) {
+                toggleMobileHeaderMenu(true);
+            }
+            return;
+        }
+
+        const action = target.dataset.action || target.id;
+        if (action !== 'toggle-mobile-header-menu' && !target.closest('#mobile-header-menu-btn')) {
+            toggleMobileHeaderMenu(true);
+        }
 
         const handleBackToHome = () => {
             navigate('home');
         };
 
-        const action = target.dataset.action || target.id;
         switch (action) {
+            case 'toggle-mobile-header-menu':
+                toggleMobileHeaderMenu();
+                break;
+            case 'mobile-tab-board': setMobileBoardTab('board'); break;
+            case 'mobile-tab-claims': setMobileBoardTab('claims'); break;
+            case 'mobile-tab-rares': setMobileBoardTab('rares'); break;
+            case 'mobile-tab-players': setMobileBoardTab('players'); break;
+            case 'mobile-view-tab':
+                if (target.dataset.view && target.dataset.tab) {
+                    setMobileViewTab(target.dataset.view, target.dataset.tab);
+                }
+                break;
             // Main Navigation
             case 'go-to-create-btn':
                 if (!state.currentUser) {
@@ -118,17 +148,6 @@ function setupEventListeners() {
             
             case 'leaderboard-tab-btn': switchTab('leaderboard'); break;
             case 'friends-tab-btn': switchTab('friends'); break;
-
-            case 'global-leaderboard-btn':
-                state.leaderboardMode = 'global';
-                switchLeaderboardMode('global');
-                game.renderLeaderboard();
-                break;
-            case 'friends-leaderboard-btn':
-                state.leaderboardMode = 'friends';
-                switchLeaderboardMode('friends');
-                game.renderLeaderboard();
-                break;
 
             // Auth Navigation & Modals
             case 'login-btn-nav': 
@@ -168,6 +187,8 @@ function setupEventListeners() {
             
             // In-Game Actions
             case 'copy-game-id-btn': game.copyGameId(); break;
+            case 'open-rules-modal': openRulesModal(state.currentGameData); break;
+            case 'toggle-chat': import('./chat.js').then(c => c.toggleGameChat()); break;
             case 'bingo-btn': game.checkBingo(); break;
             case 'draw-next': game.drawNextItem(); break;
             case 'manage-bans-btn': openManageBansModal(); break;
@@ -263,8 +284,17 @@ function setupEventListeners() {
 
     appContainer.addEventListener('input', (event) => {
         const targetId = event.target.id;
-        if (targetId === 'phrases-input' || targetId === 'rare-phrases-input') {
+        if (targetId === 'phrases-input' || targetId === 'rare-phrases-input' || targetId === 'shared-rares-input') {
             game.updatePhraseCount();
+        } else if (targetId && targetId.startsWith('setting-')) {
+            game.onCreateSettingsChanged(targetId);
+        }
+    });
+
+    appContainer.addEventListener('change', (event) => {
+        const targetId = event.target.id;
+        if (targetId && targetId.startsWith('setting-')) {
+            game.onCreateSettingsChanged(targetId);
         }
     });
 
@@ -284,9 +314,17 @@ function setupEventListeners() {
 function handleRouting() {
     const params = new URLSearchParams(window.location.search);
     const urlGameId = params.get('game');
+    const urlPanel = params.get('panel');
     
     if (urlGameId && !state.gameId) {
         state.gameId = urlGameId;
+    }
+    if (urlPanel) {
+        setPendingDeepLinkPanel(urlPanel);
+        if (urlGameId) {
+            const cleanUrl = `${window.location.origin}${window.location.pathname}?game=${encodeURIComponent(urlGameId)}`;
+            window.history.replaceState({}, '', cleanUrl);
+        }
     }
     
     if (state.gameId) {
@@ -366,7 +404,10 @@ async function handleResetPassword() {
     }
 }
 
-function handleLogout() {
+async function handleLogout() {
+    if (state.currentUser?.uid) {
+        await cleanupPushTokenOnLogout(state.currentUser.uid);
+    }
     signOut(auth).then(() => {
         navigate('home');
     });

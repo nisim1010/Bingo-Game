@@ -2,8 +2,18 @@ import { state } from './stateManager.js';
 import { db, storage } from './firebase.js';
 import { doc, getDoc, updateDoc, arrayRemove, deleteDoc, collection, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 import { ref, listAll, deleteObject } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-storage.js";
+import { getGameSettings, isScoreEnabled, formatWinConditionLabel, formatTimerLabel, getSettingsSummaryItems } from './gameSettings.js';
 
 export const ui = {};
+
+export function escapeHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
 
 export function assignUIElements() {
     const ids = [
@@ -13,14 +23,40 @@ export function assignUIElements() {
         'create-game-btn', 'game-link-input', 'copy-link-btn', 'go-to-my-card-btn', 
         'bingo-card-container', 'player-name-display', 'player-score-display', 'bingo-btn', 
         'leaderboard', 'recent-games', 'live-players-container', 
-        'rare-phrases-input', 'rare-phrase-count', 'rare-phrases-container', 
+        'rare-phrases-input', 'rare-phrase-count', 'rare-phrases-container',
+        'shared-rares-section', 'shared-rares-heading', 'shared-rares-container', 'ultra-rares-heading',
+        'shared-rares-input', 'shared-rare-count', 'shared-rares-input-container',
+        'common-phrases-label', 'shared-rares-label', 'rare-phrases-label',
+        'game-settings-panel', 'setting-grid-size', 'setting-win-condition',
+        'setting-jury-group', 'setting-jury-enabled', 'setting-timer-row', 'setting-timer-enabled',
+        'setting-timer-inputs-wrap', 'setting-timer-value', 'setting-timer-unit', 'setting-timer-hint',
+        'setting-rares-group', 'setting-shared-rares-enabled', 'setting-shared-rare-count-wrap', 'setting-shared-rare-count',
+        'setting-ultra-rares-enabled', 'setting-ultra-rare-count-wrap', 'setting-ultra-rare-count',
+        'setting-points-group', 'setting-normal-points', 'setting-shared-points-wrap', 'setting-shared-rare-points',
+        'setting-ultra-points-wrap', 'setting-ultra-rare-points', 'setting-bingo-bonus',
+        'setting-prediction-group', 'setting-multi-condition-min', 'setting-veto-enabled',
+        'draft-settings-summary', 'lobby-settings-summary', 'board-settings-pills', 'board-card-wrapper', 'open-rules-btn',
+        'draft-grid-total', 'draft-veto-note', 'draft-multi-rule-box', 'draft-multi-min-text',
+        'phrase-set-name-wrap', 'phrase-set-name-input', 'set-load-warning', 'recent-sets-heading', 'recent-sets-type-badge',
+        'draft-recent-sets-toggle', 'draft-recent-sets-list', 'draft-set-load-warning',
+        'board-workspace', 'chat-toggle-btn', 'chat-unread-badge', 'chat-header-unread-badge',
+        'chat-drawer-backdrop', 'chat-panel', 'chat-close-btn', 'chat-messages-list',
+        'chat-jump-bottom-btn', 'chat-mention-dropdown', 'chat-rate-error', 'chat-char-count',
+        'chat-input', 'chat-send-btn', 'chat-muted-notice', 'chat-muted-list-btn',
+        'mobile-header-menu-btn', 'mobile-header-notif-dot', 'header-user-controls',
+        'mobile-vote-alert-banner', 'mobile-vote-alert-text', 'mobile-board-nav',
+        'mobile-tab-btn-board', 'mobile-tab-btn-claims', 'mobile-nav-claims-badge',
+        'mobile-tab-btn-rares', 'mobile-tab-rares-icon', 'mobile-tab-rares-label',
+        'mobile-tab-btn-players', 'mobile-tab-btn-chat', 'mobile-nav-chat-badge',
+        'mobile-join-invites-badge', 'mobile-create-phrases-label',
+        'board-col-main', 'board-col-players',
         'active-games-container', 'active-games-list', 'join-by-id-input', 'join-by-id-btn', 'friends-list',
         'go-to-create-btn', 'go-to-join-btn', 'home-game-view', 'mode-game-view', 'select-phrase-bingo-btn', 'create-game-view', 'join-game-view', 
         'link-game-view', 'board-game-view', 'loading-spinner', 'game-id-display', 'copy-game-id-btn',
         'friend-search-input', 'friend-search-btn', 'friend-search-results', 'leaderboard-panel', 'friends-panel',
         'leaderboard-tab-btn', 'friends-tab-btn', 'game-invites-btn', 'game-invites-count',
         'page-title', 'back-to-home-btn', 'game-invites-container', 'game-invites-list',
-        'global-leaderboard-btn', 'friends-leaderboard-btn', 'select-classic-bingo-btn', 'select-social-bingo-btn', 'rare-phrases-input-container',
+        'select-classic-bingo-btn', 'select-social-bingo-btn', 'rare-phrases-input-container',
         'rare-phrases-section', 'caller-ui-section', 'current-draw-display', 'draw-next-btn', 'previous-draws-container',
         'score-display-wrapper', 'common-phrases-input-container', 'draft-game-view', 'draft-board-container',
         'submit-draft-btn', 'multi-condition-count', 'draft-error-msg', 'lobby-game-view', 'manager-controls',
@@ -180,13 +216,15 @@ export function playNotificationSound(kind = 'alert') {
     } catch (_) {}
 }
 
-export function updateTabNotification({ pendingVotes = 0, pendingInvites = state.pendingInviteCount || 0, urgentSeconds = null } = {}) {
+export function updateTabNotification({ pendingVotes = 0, pendingInvites = state.pendingInviteCount || 0, urgentSeconds = null, unreadMentions = state.unreadChatMentions || 0 } = {}) {
     if (titleFlashInterval) {
         clearInterval(titleFlashInterval);
         titleFlashInterval = null;
     }
 
-    const totalBadge = pendingVotes > 0 ? pendingVotes : pendingInvites;
+    const totalBadge = pendingVotes > 0
+        ? pendingVotes
+        : (unreadMentions > 0 ? unreadMentions : pendingInvites);
     drawFavicon(totalBadge);
 
     if (pendingVotes > 0) {
@@ -207,20 +245,25 @@ export function updateTabNotification({ pendingVotes = 0, pendingInvites = state
         } else {
             document.title = baseTitle;
         }
+    } else if (unreadMentions > 0) {
+        document.title = `(${unreadMentions}) @Mentioned - Phrase Bingo`;
     } else if (pendingInvites > 0) {
         document.title = `(${pendingInvites}) Phrase Bingo - Game invite!`;
     } else {
         document.title = 'Phrase Bingo';
     }
 
-    // Update sticky in-page vote-needed pill
+    // Update sticky desktop vote-needed pill + mobile non-overlapping banner & Claims tab badge
+    const onBoard = ui.boardGameView && !ui.boardGameView.classList.contains('hidden');
     if (ui.voteNeededPill && ui.voteNeededPillText) {
-        const onBoard = ui.boardGameView && !ui.boardGameView.classList.contains('hidden');
         if (onBoard && pendingVotes > 0) {
             ui.voteNeededPillText.textContent = `${pendingVotes} claim${pendingVotes === 1 ? '' : 's'} need${pendingVotes === 1 ? 's' : ''} your vote`;
             ui.voteNeededPill.classList.remove('hidden');
+            ui.voteNeededPill.classList.add('flex');
             ui.voteNeededPill.onclick = () => {
-                if (ui.activeClaimsSection) {
+                if (window.matchMedia('(max-width: 1023px)').matches) {
+                    setMobileBoardTab('claims');
+                } else if (ui.activeClaimsSection) {
                     ui.activeClaimsSection.scrollIntoView({ behavior: 'smooth', block: 'center' });
                     ui.activeClaimsSection.classList.add('ring-2', 'ring-yellow-400', 'rounded-lg');
                     setTimeout(() => ui.activeClaimsSection.classList.remove('ring-2', 'ring-yellow-400', 'rounded-lg'), 1500);
@@ -228,8 +271,98 @@ export function updateTabNotification({ pendingVotes = 0, pendingInvites = state
             };
         } else {
             ui.voteNeededPill.classList.add('hidden');
+            ui.voteNeededPill.classList.remove('flex');
         }
     }
+
+    if (ui.mobileNavClaimsBadge) {
+        ui.mobileNavClaimsBadge.textContent = pendingVotes > 99 ? '99+' : String(pendingVotes);
+        ui.mobileNavClaimsBadge.classList.toggle('hidden', !onBoard || pendingVotes <= 0);
+    }
+
+    if (ui.mobileVoteAlertBanner && ui.mobileVoteAlertText) {
+        const activeTab = ui.boardGameView?.dataset.mobileTab || 'board';
+        const showMobileBanner = onBoard && pendingVotes > 0 && activeTab !== 'claims';
+        ui.mobileVoteAlertText.textContent = `${pendingVotes} claim${pendingVotes === 1 ? '' : 's'} need${pendingVotes === 1 ? 's' : ''} your vote — Tap to review`;
+        ui.mobileVoteAlertBanner.classList.toggle('hidden', !showMobileBanner);
+        ui.mobileVoteAlertBanner.classList.toggle('flex', showMobileBanner);
+    }
+}
+
+export function toggleMobileHeaderMenu(forceClose = false) {
+    if (!ui.headerUserControls) return;
+    if (forceClose) {
+        ui.headerUserControls.classList.remove('mobile-open');
+    } else {
+        ui.headerUserControls.classList.toggle('mobile-open');
+    }
+}
+
+function updateMobileHeaderNotifDot() {
+    if (!ui.mobileHeaderNotifDot) return;
+    const reqCount = parseInt(ui.friendRequestsCount?.textContent || '0', 10) || 0;
+    const invCount = parseInt(ui.gameInvitesCount?.textContent || '0', 10) || 0;
+    ui.mobileHeaderNotifDot.classList.toggle('hidden', reqCount + invCount <= 0);
+}
+
+export function setMobileBoardTab(tab) {
+    if (!ui.boardGameView) return;
+    const validTabs = ['board', 'claims', 'rares', 'players'];
+    const nextTab = validTabs.includes(tab) ? tab : 'board';
+    ui.boardGameView.dataset.mobileTab = nextTab;
+
+    const btnMap = {
+        board: ui.mobileTabBtnBoard,
+        claims: ui.mobileTabBtnClaims,
+        rares: ui.mobileTabBtnRares,
+        players: ui.mobileTabBtnPlayers
+    };
+    Object.entries(btnMap).forEach(([key, btn]) => {
+        if (!btn) return;
+        const isActive = key === nextTab;
+        btn.classList.toggle('active', isActive);
+        btn.classList.toggle('text-blue-400', isActive);
+        btn.classList.toggle('text-gray-400', !isActive);
+    });
+
+    // Close phone chat drawer when switching to another panel so nothing overlaps
+    if (window.matchMedia('(max-width: 1023px)').matches) {
+        import('./chat.js').then(c => c.setGameChatOpen(false));
+    }
+
+    // Hide inline mobile vote banner while already looking at Claims
+    if (ui.mobileVoteAlertBanner) {
+        const badgeCount = parseInt(ui.mobileNavClaimsBadge?.textContent || '0', 10) || 0;
+        const shouldShow = badgeCount > 0 && nextTab !== 'claims';
+        ui.mobileVoteAlertBanner.classList.toggle('hidden', !shouldShow);
+        ui.mobileVoteAlertBanner.classList.toggle('flex', shouldShow);
+    }
+
+    window.scrollTo({ top: 0, behavior: 'instant' });
+}
+
+export function setMobileViewTab(view, tab) {
+    const viewEl = document.getElementById(`${view}-game-view`);
+    const navEl = document.getElementById(`mobile-${view}-nav`);
+    if (!viewEl) return;
+
+    viewEl.dataset.mobileTab = tab;
+
+    if (navEl) {
+        navEl.querySelectorAll('[data-action="mobile-view-tab"]').forEach(btn => {
+            const isActive = btn.dataset.tab === tab;
+            btn.classList.toggle('active', isActive);
+            btn.classList.toggle('text-blue-400', isActive);
+            btn.classList.toggle('text-gray-400', !isActive);
+        });
+    }
+
+    if (view === 'home') {
+        if (tab === 'ranks') switchTab('leaderboard');
+        else if (tab === 'friends') switchTab('friends');
+    }
+
+    window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
 export function showMessage(title, text) {
@@ -241,17 +374,17 @@ export function showMessage(title, text) {
         </div>`);
 }
 
-export function showConfirm(title, text) {
+export function showConfirm(title, text, confirmLabel = 'Confirm') {
     return new Promise((resolve) => {
         const modal = document.createElement('div');
         modal.className = 'modal-backdrop bg-black bg-opacity-70';
         modal.innerHTML = `
-            <div class="modal-content bg-gray-800 text-center w-11/12 max-w-md">
-                <h2 class="text-2xl font-bold text-gray-100 mb-4">${title}</h2>
-                <p class="text-lg text-gray-300 mb-6">${text}</p>
+            <div class="modal-content bg-gray-800 text-center w-11/12 max-w-md border border-gray-700">
+                <h2 class="text-2xl font-bold text-gray-100 mb-4">${escapeHtml(title)}</h2>
+                <p class="text-base text-gray-300 mb-6">${escapeHtml(text)}</p>
                 <div class="flex justify-center space-x-4 mt-2">
-                    <button id="confirm-yes" class="bg-red-600 text-white font-bold py-2 px-6 rounded-lg hover:bg-red-700">Yes, Abandon</button>
-                    <button id="confirm-no" class="bg-gray-600 text-white font-bold py-2 px-6 rounded-lg hover:bg-gray-700">Cancel</button>
+                    <button id="confirm-yes" class="bg-red-600 text-white font-bold py-2 px-6 rounded-lg hover:bg-red-700 transition">${escapeHtml(confirmLabel)}</button>
+                    <button id="confirm-no" class="bg-gray-600 text-white font-bold py-2 px-6 rounded-lg hover:bg-gray-500 transition">Cancel</button>
                 </div>
             </div>`;
         document.body.appendChild(modal);
@@ -291,6 +424,7 @@ export function resetGameUI() {
     if (ui.livePlayersContainer) ui.livePlayersContainer.innerHTML = '';
     if (ui.activeClaimsList) ui.activeClaimsList.innerHTML = '';
     if (ui.rarePhrasesContainer) ui.rarePhrasesContainer.innerHTML = '';
+    if (ui.sharedRaresContainer) ui.sharedRaresContainer.innerHTML = '';
     if (ui.previousDrawsContainer) ui.previousDrawsContainer.innerHTML = '';
     if (ui.draftBoardContainer) ui.draftBoardContainer.innerHTML = '';
     if (ui.lobbyPlayersList) ui.lobbyPlayersList.innerHTML = '';
@@ -306,19 +440,106 @@ export function resetGameUI() {
         ui.bingoBtn.textContent = 'BINGO!';
     }
     if (ui.evidenceModal) ui.evidenceModal.classList.add('hidden');
-    if (ui.voteNeededPill) ui.voteNeededPill.classList.add('hidden');
+    if (ui.voteNeededPill) {
+        ui.voteNeededPill.classList.add('hidden');
+        ui.voteNeededPill.classList.remove('flex');
+    }
+    if (ui.mobileVoteAlertBanner) {
+        ui.mobileVoteAlertBanner.classList.add('hidden');
+        ui.mobileVoteAlertBanner.classList.remove('flex');
+    }
+    if (ui.mobileNavClaimsBadge) ui.mobileNavClaimsBadge.classList.add('hidden');
+    setMobileBoardTab('board');
     updateTabNotification({ pendingVotes: 0, pendingInvites: state.pendingInviteCount || 0 });
+}
+
+export function renderSettingsSummary(containerEl, gameData, prefixLabel = null) {
+    if (!containerEl || !gameData) return;
+    const items = getSettingsSummaryItems(gameData);
+    containerEl.innerHTML = '';
+    if (prefixLabel) {
+        const prefix = document.createElement('span');
+        prefix.className = 'text-xs font-semibold text-gray-400 mr-1';
+        prefix.textContent = prefixLabel;
+        containerEl.appendChild(prefix);
+    }
+    items.forEach(item => {
+        const pill = document.createElement('span');
+        pill.className = `inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full border ${item.color}`;
+        pill.textContent = `${item.label}: ${item.value}`;
+        containerEl.appendChild(pill);
+    });
+}
+
+export function openRulesModal(gameData) {
+    if (!gameData) return;
+    const s = getGameSettings(gameData);
+    const mode = gameData.mode || 'phrase';
+    const modeLabel = mode === 'classic' ? 'Classic Bingo' : (mode === 'social' ? "Wasn't on my bingo this year" : 'Phrase Bingo');
+    const scoreOn = isScoreEnabled(s);
+
+    const rows = [
+        ['Mode', modeLabel],
+        ['Grid Size', `${s.gridSize}×${s.gridSize} (${s.gridSize * s.gridSize} squares, ${s.gridSize}-in-a-row to win)`],
+        ['Win Condition', formatWinConditionLabel(s.winCondition)]
+    ];
+
+    if (mode !== 'classic') {
+        rows.push(['Jury System', s.juryEnabled ? `Enabled (Evidence & Vote · ${formatTimerLabel(s.votingTimerSec)})` : 'Disabled (Honor System — instant claims)']);
+    }
+
+    if (mode === 'phrase') {
+        rows.push(['Shared Rares', s.sharedRaresEnabled ? `On (${s.sharedRareCount} phrases${scoreOn ? `, ${s.sharedRarePoints} pts` : ''})` : 'Off']);
+        rows.push(['Ultra Rares', s.ultraRaresEnabled ? `On (${s.ultraRareCount} phrases${scoreOn ? `, ${s.ultraRarePoints} pts` : ''})` : 'Off']);
+    }
+
+    if (mode === 'social') {
+        rows.push(['Multi-Condition Min', `${s.multiConditionMin} squares`]);
+        rows.push(['Lobby Veto', s.vetoEnabled ? 'Enabled' : 'Disabled']);
+    }
+
+    if (scoreOn) {
+        rows.push(['Normal Square Points', `${s.normalPoints} pts (+${Math.round(s.normalPoints * 0.5)} adjacent bonus)`]);
+        rows.push(['BINGO Call Bonus', `+${s.bingoBonusPoints} pts`]);
+    } else {
+        rows.push(['Scoring', 'Hidden (Pure Race to Bingo)']);
+    }
+
+    const rowsHtml = rows.map(([k, v]) => `
+        <div class="flex justify-between items-start gap-4 py-2 border-b border-gray-700/70 text-sm">
+            <span class="text-gray-400 shrink-0">${k}</span>
+            <span class="text-gray-100 font-semibold text-right">${v}</span>
+        </div>
+    `).join('');
+
+    createModal('rules-modal', `
+        <div class="modal-content bg-gray-800 w-full max-w-md text-left relative border border-gray-700">
+            <button data-action="close" class="absolute top-3 right-3 text-gray-400 hover:text-white text-2xl font-bold">&times;</button>
+            <h2 class="text-2xl font-bold text-blue-400 mb-1">⚙️ Game Rules</h2>
+            <p class="text-xs text-gray-400 mb-4">Host settings are locked for the duration of this game.</p>
+            <div class="divide-y divide-gray-700/40">${rowsHtml}</div>
+            <div class="mt-5 text-right">
+                <button data-action="close" class="bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold py-2 px-5 rounded-lg transition">Close</button>
+            </div>
+        </div>
+    `);
 }
 
 export function configureBoardLayout(gameData) {
     if (!gameData) return;
+    const settings = getGameSettings(gameData);
     const isClassic = gameData.mode === 'classic';
     const isSocial = gameData.mode === 'social';
-    const isPhraseVoting = gameData.mode === 'phrase' && gameData.votingEnabled;
+    const isPhrase = !isClassic && !isSocial;
+    const showClaims = settings.juryEnabled && (isSocial || isPhrase);
+    const showSharedRares = isPhrase && settings.sharedRaresEnabled && Array.isArray(gameData.sharedRares) && gameData.sharedRares.length > 0;
+    const showUltraRares = isPhrase && settings.ultraRaresEnabled && Array.isArray(gameData.rarePhrases) && gameData.rarePhrases.length > 0;
+    const showRareOrCaller = isClassic || showSharedRares || showUltraRares;
+    const scoreEnabled = isScoreEnabled(settings);
     const isManager = gameData.managers && gameData.managers.includes(state.playerId);
 
     // Claims column
-    if (isSocial || isPhraseVoting) {
+    if (showClaims) {
         ui.boardColClaims?.classList.remove('hidden');
         ui.boardColClaims?.classList.add('flex');
         ui.activeClaimsSection?.classList.remove('hidden');
@@ -331,54 +552,124 @@ export function configureBoardLayout(gameData) {
     }
 
     // Rare / Caller column
-    if (isSocial) {
-        ui.boardColRare?.classList.add('hidden');
-        ui.boardColRare?.classList.remove('flex');
-        ui.rarePhrasesSection?.classList.add('hidden');
-        ui.rarePhrasesSection?.classList.remove('flex');
-        ui.callerUiSection?.classList.add('hidden');
-        ui.callerUiSection?.classList.remove('flex');
-    } else if (isClassic) {
+    if (isClassic) {
         ui.boardColRare?.classList.remove('hidden');
         ui.boardColRare?.classList.add('flex');
+        ui.sharedRaresSection?.classList.add('hidden');
+        ui.sharedRaresSection?.classList.remove('flex');
         ui.rarePhrasesSection?.classList.add('hidden');
         ui.rarePhrasesSection?.classList.remove('flex');
         ui.callerUiSection?.classList.remove('hidden');
         ui.callerUiSection?.classList.add('flex');
-    } else {
+    } else if (showSharedRares || showUltraRares) {
         ui.boardColRare?.classList.remove('hidden');
         ui.boardColRare?.classList.add('flex');
-        ui.rarePhrasesSection?.classList.remove('hidden');
-        ui.rarePhrasesSection?.classList.add('flex');
+        ui.sharedRaresSection?.classList.toggle('hidden', !showSharedRares);
+        ui.sharedRaresSection?.classList.toggle('flex', showSharedRares);
+        ui.rarePhrasesSection?.classList.toggle('hidden', !showUltraRares);
+        ui.rarePhrasesSection?.classList.toggle('flex', showUltraRares);
+        ui.callerUiSection?.classList.add('hidden');
+        ui.callerUiSection?.classList.remove('flex');
+    } else {
+        ui.boardColRare?.classList.add('hidden');
+        ui.boardColRare?.classList.remove('flex');
+        ui.sharedRaresSection?.classList.add('hidden');
+        ui.sharedRaresSection?.classList.remove('flex');
+        ui.rarePhrasesSection?.classList.add('hidden');
+        ui.rarePhrasesSection?.classList.remove('flex');
         ui.callerUiSection?.classList.add('hidden');
         ui.callerUiSection?.classList.remove('flex');
     }
 
+    // Dynamic headings with point badges when score is on
+    if (ui.sharedRaresHeading) {
+        ui.sharedRaresHeading.textContent = scoreEnabled
+            ? `Shared Rare (+${settings.sharedRarePoints})`
+            : 'Shared Rare';
+    }
+    if (ui.ultraRaresHeading) {
+        ui.ultraRaresHeading.textContent = scoreEnabled
+            ? `Ultra Rare (+${settings.ultraRarePoints})`
+            : 'Ultra Rare';
+    }
+
     // Score display
     if (ui.scoreDisplayWrapper) {
-        ui.scoreDisplayWrapper.classList.toggle('hidden', isClassic);
+        ui.scoreDisplayWrapper.classList.toggle('hidden', !scoreEnabled);
     }
+
+    // Board wrapper width adapts so 6x6 and 7x7 remain legible on desktop
+    if (ui.boardCardWrapper) {
+        ui.boardCardWrapper.classList.remove('max-w-lg', 'max-w-xl', 'max-w-2xl');
+        if (settings.gridSize >= 7) {
+            ui.boardCardWrapper.classList.add('max-w-2xl');
+        } else if (settings.gridSize === 6) {
+            ui.boardCardWrapper.classList.add('max-w-xl');
+        } else {
+            ui.boardCardWrapper.classList.add('max-w-lg');
+        }
+    }
+
+    // Compact read-only settings pills
+    if (ui.boardSettingsPills) {
+        renderSettingsSummary(ui.boardSettingsPills, gameData);
+    }
+
+    const lineLen = settings.gridSize;
+    const winHint = settings.winCondition === 'highest_score'
+        ? `Calling BINGO (${lineLen} in a row) ends the game — highest score wins!`
+        : `Complete any ${lineLen} in a row (no free center) to call BINGO!`;
 
     // Mode-specific in-game hint banner
     if (ui.gameModeHint) {
         if (isClassic) {
             ui.gameModeHint.textContent = isManager
-                ? "Classic Bingo (Host): Click Draw Next to call items. Green-outlined squares on your card can be marked. Complete any 5 in a row (no free center) to call BINGO!"
-                : "Classic Bingo: Wait for the host to draw items. Green-outlined squares can be marked. Complete any 5 in a row (no free center) to call BINGO!";
-        } else if (isPhraseVoting) {
-            ui.gameModeHint.textContent = "Phrase Bingo: Click a square or Ultra Rare bonus (+300 pts) to submit evidence. Other players vote Approve/Deny in Active Claims — complete any 5 in a row (no free center) to call BINGO!";
+                ? `Classic Bingo (Host): Click Draw Next to call items. Green-outlined squares on your card can be marked. ${winHint}`
+                : `Classic Bingo: Wait for the host to draw items. Green-outlined squares can be marked. ${winHint}`;
         } else if (isSocial) {
-            ui.gameModeHint.textContent = "Prediction Bingo: Click a square to submit proof. The Jury votes Approve/Deny in Active Claims (3 denials lock a square). First to 5 in a row calls BINGO!";
+            ui.gameModeHint.textContent = settings.juryEnabled
+                ? `Prediction Bingo: Click a square to submit proof. The Jury votes Approve/Deny in Active Claims (${formatTimerLabel(settings.votingTimerSec)}). ${winHint}`
+                : `Prediction Bingo (Honor System): Click squares to claim/unclaim immediately. ${winHint}`;
+        } else if (settings.juryEnabled) {
+            const rareParts = [];
+            if (showSharedRares) rareParts.push(`Shared Rare${scoreEnabled ? ` (+${settings.sharedRarePoints} pts)` : ''}`);
+            if (showUltraRares) rareParts.push(`Ultra Rare${scoreEnabled ? ` (+${settings.ultraRarePoints} pts)` : ''}`);
+            const rareNote = rareParts.length > 0 ? ` or ${rareParts.join(' / ')}` : '';
+            ui.gameModeHint.textContent = `Phrase Bingo: Click a square${rareNote} to submit evidence. Other players vote in Active Claims (${formatTimerLabel(settings.votingTimerSec)}). ${winHint}`;
         } else {
-            ui.gameModeHint.textContent = "Phrase Bingo: Click squares as they happen and claim Ultra Rare bonuses (+300 pts). Complete any 5 in a row (no free center) to call BINGO!";
+            const rareParts = [];
+            if (showSharedRares) rareParts.push(`Shared Rares${scoreEnabled ? ` (+${settings.sharedRarePoints} pts)` : ''}`);
+            if (showUltraRares) rareParts.push(`Ultra Rares${scoreEnabled ? ` (+${settings.ultraRarePoints} pts)` : ''}`);
+            const rareNote = rareParts.length > 0 ? ` and claim ${rareParts.join(' / ')}` : '';
+            ui.gameModeHint.textContent = `Phrase Bingo (Honor System): Click squares immediately as they happen${rareNote}. ${winHint}`;
         }
     }
 
-    // Grid columns
+    // Mobile bottom bar tabs visibility
+    if (ui.mobileTabBtnClaims) {
+        ui.mobileTabBtnClaims.classList.toggle('hidden', !showClaims);
+    }
+    if (ui.mobileTabBtnRares) {
+        ui.mobileTabBtnRares.classList.toggle('hidden', !showRareOrCaller);
+        if (ui.mobileTabRaresIcon) ui.mobileTabRaresIcon.textContent = isClassic ? '🎰' : '✨';
+        if (ui.mobileTabRaresLabel) ui.mobileTabRaresLabel.textContent = isClassic ? 'Caller' : 'Rares';
+    }
+    const curMobileTab = ui.boardGameView?.dataset.mobileTab || 'board';
+    if ((curMobileTab === 'claims' && !showClaims) || (curMobileTab === 'rares' && !showRareOrCaller)) {
+        setMobileBoardTab('board');
+    }
+
+    // Grid columns based on which panels are visible
     if (ui.boardGridContainer) {
-        ui.boardGridContainer.className = isPhraseVoting
-            ? "grid grid-cols-1 lg:grid-cols-[220px_200px_1fr_256px] gap-6 h-full"
-            : "grid grid-cols-1 lg:grid-cols-[200px_1fr_256px] gap-6 h-full";
+        if (showClaims && showRareOrCaller) {
+            ui.boardGridContainer.className = "flex-1 min-w-0 w-full grid grid-cols-1 lg:grid-cols-[205px_185px_1fr_235px] gap-5 h-full";
+        } else if (showClaims) {
+            ui.boardGridContainer.className = "flex-1 min-w-0 w-full grid grid-cols-1 lg:grid-cols-[215px_1fr_245px] gap-5 h-full";
+        } else if (showRareOrCaller) {
+            ui.boardGridContainer.className = "flex-1 min-w-0 w-full grid grid-cols-1 lg:grid-cols-[195px_1fr_245px] gap-5 h-full";
+        } else {
+            ui.boardGridContainer.className = "flex-1 min-w-0 w-full grid grid-cols-1 lg:grid-cols-[1fr_256px] gap-5 h-full";
+        }
     }
 }
 
@@ -452,6 +743,9 @@ export function openResetPasswordModal() {
 }
 
 export function showView(view) {
+    const targetEl = view === 'loading' ? ui.loadingSpinner : document.getElementById(`${view}-game-view`);
+    const enteringNewView = Boolean(targetEl && targetEl.classList.contains('hidden'));
+
     const viewIds = ['home-game-view', 'mode-game-view', 'create-game-view', 'link-game-view', 'join-game-view', 'board-game-view', 'draft-game-view', 'lobby-game-view', 'loading-spinner'];
     viewIds.forEach(id => {
         const el = document.getElementById(id);
@@ -463,59 +757,22 @@ export function showView(view) {
     switch(view) {
         case 'home':
             ui.pageTitle.textContent = "Bingo Game";
+            if (enteringNewView) setMobileViewTab('home', 'play');
             break;
         case 'mode':
             ui.pageTitle.textContent = "Select Game Mode";
             break;
         case 'create':
              ui.pageTitle.textContent = "Create a Game";
-             if (state.gameMode === 'social') {
-                 if(ui.commonPhrasesInputContainer) {
-                     ui.commonPhrasesInputContainer.classList.add('hidden');
-                     ui.commonPhrasesInputContainer.classList.remove('flex');
-                 }
-                 if(ui.rarePhrasesInputContainer) {
-                     ui.rarePhrasesInputContainer.classList.add('hidden');
-                     ui.rarePhrasesInputContainer.classList.remove('flex');
-                 }
-                 if(ui.socialModeExplanation) {
-                     ui.socialModeExplanation.classList.remove('hidden');
-                     ui.socialModeExplanation.classList.add('flex');
-                 }
-                 if(ui.createGameBtn) ui.createGameBtn.disabled = false;
-                 if(ui.errorMessage) ui.errorMessage.textContent = '';
-             } else if (state.gameMode === 'classic') {
-                 if(ui.socialModeExplanation) {
-                     ui.socialModeExplanation.classList.add('hidden');
-                     ui.socialModeExplanation.classList.remove('flex');
-                 }
-                 if(ui.commonPhrasesInputContainer) {
-                     ui.commonPhrasesInputContainer.classList.remove('hidden');
-                     ui.commonPhrasesInputContainer.classList.add('flex');
-                 }
-                 if(ui.rarePhrasesInputContainer) {
-                     ui.rarePhrasesInputContainer.classList.add('hidden');
-                     ui.rarePhrasesInputContainer.classList.remove('flex');
-                 }
-                 import('./game.js').then(g => g.updatePhraseCount());
-             } else {
-                 if(ui.socialModeExplanation) {
-                     ui.socialModeExplanation.classList.add('hidden');
-                     ui.socialModeExplanation.classList.remove('flex');
-                 }
-                 if(ui.commonPhrasesInputContainer) {
-                     ui.commonPhrasesInputContainer.classList.remove('hidden');
-                     ui.commonPhrasesInputContainer.classList.add('flex');
-                 }
-                 if(ui.rarePhrasesInputContainer) {
-                     ui.rarePhrasesInputContainer.classList.remove('hidden');
-                     ui.rarePhrasesInputContainer.classList.add('flex');
-                 }
-                 import('./game.js').then(g => g.updatePhraseCount());
+             if (ui.mobileCreatePhrasesLabel) {
+                 ui.mobileCreatePhrasesLabel.textContent = state.gameMode === 'social' ? 'Ready' : 'Phrases';
              }
+             if (enteringNewView) setMobileViewTab('create', 'phrases');
+             import('./game.js').then(g => g.initCreateSettingsUI());
              break;
         case 'join':
             ui.pageTitle.textContent = "Join a Game";
+            if (enteringNewView) setMobileViewTab('join', 'active');
             if (state.currentUser) {
                 if(ui.activeGamesContainer) ui.activeGamesContainer.classList.remove('hidden');
                 if(ui.gameInvitesContainer) ui.gameInvitesContainer.classList.remove('hidden');
@@ -529,6 +786,7 @@ export function showView(view) {
             break;
         case 'lobby':
             ui.pageTitle.textContent = "Game Lobby";
+            if (enteringNewView) setMobileViewTab('lobby', 'players');
             break;
     }
 
@@ -538,6 +796,12 @@ export function showView(view) {
         const viewElement = document.getElementById(`${view}-game-view`);
         if (viewElement) {
             viewElement.classList.remove('hidden');
+        }
+        if (view === 'board' && state.gameId) {
+            import('./chat.js').then(c => c.ensureGameChat(state.gameId));
+            import('./notifications.js').then(n => n.consumePendingDeepLinkPanel());
+        } else {
+            import('./chat.js').then(c => c.destroyGameChat());
         }
     }
 }
@@ -564,63 +828,53 @@ export function switchTab(activeTab) {
     }
 }
 
-export function switchLeaderboardMode(mode) {
-    if (mode === 'global') {
-        ui.globalLeaderboardBtn.classList.add('border-b-2', 'border-blue-500', 'text-blue-500');
-        ui.globalLeaderboardBtn.classList.remove('text-gray-400');
-        
-        ui.friendsLeaderboardBtn.classList.remove('border-b-2', 'border-blue-500', 'text-blue-500');
-        ui.friendsLeaderboardBtn.classList.add('text-gray-400');
-    } else {
-        ui.friendsLeaderboardBtn.classList.add('border-b-2', 'border-blue-500', 'text-blue-500');
-        ui.friendsLeaderboardBtn.classList.remove('text-gray-400');
-        
-        ui.globalLeaderboardBtn.classList.remove('border-b-2', 'border-blue-500', 'text-blue-500');
-        ui.globalLeaderboardBtn.classList.add('text-gray-400');
-    }
-}
-
-export function getWinningCells(markedCells) {
+export function getWinningCells(markedCells, gridSize = null) {
     const winning = new Set();
-    if (!Array.isArray(markedCells) || markedCells.length !== 5) return winning;
-    for (let r = 0; r < 5; r++) {
-        if (markedCells[r] === 'TTTTT') {
-            for (let c = 0; c < 5; c++) winning.add(`${r},${c}`);
+    if (!Array.isArray(markedCells) || markedCells.length === 0) return winning;
+    const size = gridSize || markedCells.length;
+    if (markedCells.length !== size) return winning;
+    const fullRow = 'T'.repeat(size);
+    for (let r = 0; r < size; r++) {
+        if (markedCells[r] === fullRow) {
+            for (let c = 0; c < size; c++) winning.add(`${r},${c}`);
         }
     }
-    for (let c = 0; c < 5; c++) {
+    for (let c = 0; c < size; c++) {
         if (markedCells.every(row => row && row[c] === 'T')) {
-            for (let r = 0; r < 5; r++) winning.add(`${r},${c}`);
+            for (let r = 0; r < size; r++) winning.add(`${r},${c}`);
         }
     }
     if (markedCells.every((row, i) => row && row[i] === 'T')) {
-        for (let i = 0; i < 5; i++) winning.add(`${i},${i}`);
+        for (let i = 0; i < size; i++) winning.add(`${i},${i}`);
     }
-    if (markedCells.every((row, i) => row && row[4 - i] === 'T')) {
-        for (let i = 0; i < 5; i++) winning.add(`${i},${4 - i}`);
+    if (markedCells.every((row, i) => row && row[(size - 1) - i] === 'T')) {
+        for (let i = 0; i < size; i++) winning.add(`${i},${(size - 1) - i}`);
     }
     return winning;
 }
 
-function isPlayerOneAway(markedCells) {
-    if (!Array.isArray(markedCells) || markedCells.length !== 5) return false;
-    if (getWinningCells(markedCells).size > 0) return false;
-    for (let r = 0; r < 5; r++) {
+function isPlayerOneAway(markedCells, gridSize = null) {
+    if (!Array.isArray(markedCells) || markedCells.length === 0) return false;
+    const size = gridSize || markedCells.length;
+    if (markedCells.length !== size) return false;
+    if (getWinningCells(markedCells, size).size > 0) return false;
+    const target = size - 1;
+    for (let r = 0; r < size; r++) {
         let count = 0;
-        for (let c = 0; c < 5; c++) if (markedCells[r]?.[c] === 'T') count++;
-        if (count === 4) return true;
+        for (let c = 0; c < size; c++) if (markedCells[r]?.[c] === 'T') count++;
+        if (count === target) return true;
     }
-    for (let c = 0; c < 5; c++) {
+    for (let c = 0; c < size; c++) {
         let count = 0;
-        for (let r = 0; r < 5; r++) if (markedCells[r]?.[c] === 'T') count++;
-        if (count === 4) return true;
+        for (let r = 0; r < size; r++) if (markedCells[r]?.[c] === 'T') count++;
+        if (count === target) return true;
     }
     let d1 = 0, d2 = 0;
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < size; i++) {
         if (markedCells[i]?.[i] === 'T') d1++;
-        if (markedCells[i]?.[4 - i] === 'T') d2++;
+        if (markedCells[i]?.[(size - 1) - i] === 'T') d2++;
     }
-    return d1 === 4 || d2 === 4;
+    return d1 === target || d2 === target;
 }
 
 export function initSoundToggle() {
@@ -677,12 +931,58 @@ export function celebrateWin() {
     } catch (_) {}
 }
 
-export function renderWinnerModal(winnerName) {
+export function renderWinnerModal(gameDataOrName) {
+    const isObj = gameDataOrName && typeof gameDataOrName === 'object';
+    const gameData = isObj ? gameDataOrName : null;
+    const winnerName = isObj ? gameData.winner : gameDataOrName;
+    const settings = gameData ? getGameSettings(gameData) : null;
+    const scoreEnabled = settings ? isScoreEnabled(settings) : true;
+    const isHighestScore = settings?.winCondition === 'highest_score';
+    const isTie = Boolean(gameData?.isTie);
+    const standings = Array.isArray(gameData?.finalStandings) ? gameData.finalStandings : [];
+
+    const heading = isHighestScore
+        ? (isTie ? "IT'S A TIE!" : "HIGHEST SCORE WINS!")
+        : "BINGO CALLED!";
+
+    const safeWinnerName = escapeHtml(winnerName);
+    const safeCalledBy = escapeHtml(gameData?.bingoCalledBy || '');
+
+    const subtitleHtml = isHighestScore && gameData?.bingoCalledBy
+        ? `<p class="text-sm text-gray-300 mt-1">${safeCalledBy} called BINGO to end the game.</p>`
+        : '';
+
+    const winnerLine = isTie
+        ? `<p class="mt-2 text-2xl">Shared victory: <strong class="text-blue-400">${safeWinnerName}</strong>!</p>`
+        : `<p class="mt-2 text-2xl">The winner is <strong class="text-blue-400">${safeWinnerName}</strong>!</p>`;
+
+    let standingsHtml = '';
+    if (scoreEnabled && standings.length > 0) {
+        const winnerIds = Array.isArray(gameData?.winnerIds) ? gameData.winnerIds : [];
+        const rows = standings.map((entry, i) => {
+            const isWin = winnerIds.includes(entry.id);
+            return `
+                <div class="flex justify-between items-center px-3 py-1.5 rounded ${isWin ? 'bg-amber-500/20 border border-amber-400/50 text-amber-200 font-bold' : 'bg-gray-700/60 text-gray-200'} text-sm">
+                    <span class="truncate">${i + 1}. ${escapeHtml(entry.playerName)}${isWin ? ' 🏆' : ''}</span>
+                    <span class="font-mono ml-3 shrink-0">${entry.score} pts</span>
+                </div>
+            `;
+        }).join('');
+        standingsHtml = `
+            <div class="mt-4 text-left">
+                <p class="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-1.5">Final Scores</p>
+                <div class="space-y-1 max-h-48 overflow-y-auto">${rows}</div>
+            </div>
+        `;
+    }
+
     createModal('winner-modal', `
-        <div class="modal-content bg-gray-800 text-center max-w-md w-full border border-amber-500/40">
-            <h2 class="text-4xl font-bold text-amber-500 mb-3">BINGO CALLED!</h2>
-            <p class="mt-2 text-2xl">The winner is <strong class="text-blue-400">${winnerName}</strong>!</p>
-            <p class="text-sm text-gray-400 mt-2">Click Play Again to start a rematch with the same phrase set.</p>
+        <div class="modal-content bg-gray-800 text-center max-w-md w-full border border-amber-500/40 max-h-[90vh] overflow-y-auto">
+            <h2 class="text-3xl sm:text-4xl font-bold text-amber-500 mb-2">${heading}</h2>
+            ${subtitleHtml}
+            ${winnerLine}
+            ${standingsHtml}
+            <p class="text-sm text-gray-400 mt-3">Click Play Again to start a rematch with the same settings.</p>
             <div class="mt-6 flex flex-col sm:flex-row justify-center gap-3">
                 <button data-action="play-again" class="bg-green-600 text-white font-bold py-2.5 px-5 rounded-lg hover:bg-green-700 transition">Play Again (Rematch)</button>
                 <button data-action="winner-go-home" class="bg-gray-600 text-white font-bold py-2.5 px-5 rounded-lg hover:bg-gray-500 transition">Back to Home</button>
@@ -693,14 +993,20 @@ export function renderWinnerModal(winnerName) {
 
 export function renderBingoCard(card, markedCells, onCellClick, gameData = null) {
     ui.bingoCardContainer.innerHTML = "";
-    const winningCells = gameData && gameData.winner ? getWinningCells(markedCells) : new Set();
+    const gridSize = Array.isArray(card) && card.length > 0 ? card.length : getGameSettings(gameData).gridSize;
+    ui.bingoCardContainer.style.setProperty('--grid-size', String(gridSize));
+    ui.bingoCardContainer.classList.remove('grid-size-3', 'grid-size-4', 'grid-size-5', 'grid-size-6', 'grid-size-7');
+    ui.bingoCardContainer.classList.add(`grid-size-${gridSize}`);
+
+    const winningCells = gameData && gameData.winner ? getWinningCells(markedCells, gridSize) : new Set();
 
     card.forEach((row, r) => {
         row.forEach((phrase, c) => {
             const cell = document.createElement("div");
             cell.className = "bingo-cell bg-gray-700 text-gray-200";
+            cell.dir = "auto";
             
-            const isMarked = markedCells[r][c] === 'T';
+            const isMarked = markedCells[r] && markedCells[r][c] === 'T';
             const isWinningCell = winningCells.has(`${r},${c}`);
             let isDisabled = false;
             let isDrawnClassic = false;
@@ -726,6 +1032,7 @@ export function renderBingoCard(card, markedCells, onCellClick, gameData = null)
             }
 
             cell.textContent = phrase;
+            cell.title = phrase;
             cell.dataset.row = r;
             cell.dataset.col = c;
             
@@ -743,6 +1050,9 @@ export function renderPlayerProgress(players, currentPlayerId, gameData = null) 
     if(!ui.livePlayersContainer) return;
     ui.livePlayersContainer.innerHTML = '';
     
+    const settings = getGameSettings(gameData);
+    const scoreEnabled = isScoreEnabled(settings);
+    const gridSize = settings.gridSize;
     const isManager = gameData && gameData.managers && gameData.managers.includes(currentPlayerId);
     if (ui.manageBansBtn) {
         if (isManager) {
@@ -756,12 +1066,18 @@ export function renderPlayerProgress(players, currentPlayerId, gameData = null) 
         ui.livePlayersContainer.innerHTML = '<p class="text-gray-500 text-center py-4">Waiting for players...</p>';
         return;
     }
-    players.sort((a, b) => (b.score || 0) - (a.score || 0));
+
+    const countMarked = (mc) => Array.isArray(mc) ? mc.join('').split('').filter(ch => ch === 'T').length : 0;
+    if (scoreEnabled) {
+        players.sort((a, b) => (b.score || 0) - (a.score || 0));
+    } else {
+        players.sort((a, b) => countMarked(b.markedCells) - countMarked(a.markedCells));
+    }
     
 
     const fragment = document.createDocumentFragment();
     players.forEach(player => {
-        if (player.id === currentPlayerId) {
+        if (player.id === currentPlayerId && ui.playerScoreDisplay) {
             ui.playerScoreDisplay.textContent = player.score || 0;
         }
         const playerCard = document.createElement('div');
@@ -784,6 +1100,15 @@ export function renderPlayerProgress(players, currentPlayerId, gameData = null) 
             nameContainer.appendChild(badge);
         }
 
+        const isThisMuted = Boolean(gameData?.mutedPlayers && gameData.mutedPlayers[player.id]);
+        if (isThisMuted && (isManager || player.id === currentPlayerId)) {
+            const muteBadge = document.createElement('span');
+            muteBadge.className = 'text-[10px] text-red-400 flex-shrink-0';
+            muteBadge.title = 'Muted in chat (messages hidden from non-admins)';
+            muteBadge.textContent = '🔇';
+            nameContainer.appendChild(muteBadge);
+        }
+
         const lastSeenMs = player.lastSeen && player.lastSeen.toMillis ? player.lastSeen.toMillis() : null;
         if (player.id !== currentPlayerId && lastSeenMs && (Date.now() - lastSeenMs) > 60000) {
             const offlineDot = document.createElement('span');
@@ -793,7 +1118,7 @@ export function renderPlayerProgress(players, currentPlayerId, gameData = null) 
             nameContainer.appendChild(offlineDot);
         }
 
-        if (!gameData?.winner && isPlayerOneAway(player.markedCells)) {
+        if (!gameData?.winner && isPlayerOneAway(player.markedCells, gridSize)) {
             const oneAwayBadge = document.createElement('span');
             oneAwayBadge.className = 'bg-amber-500 text-gray-900 font-bold text-[10px] px-1.5 py-0.5 rounded animate-pulse flex-shrink-0';
             oneAwayBadge.textContent = '1 AWAY!';
@@ -805,7 +1130,7 @@ export function renderPlayerProgress(players, currentPlayerId, gameData = null) 
         const rightContainer = document.createElement('div');
         rightContainer.className = 'flex items-center space-x-2 shrink-0';
 
-        if (!gameData || gameData.mode !== 'classic') {
+        if (scoreEnabled) {
             const scoreEl = document.createElement('p');
             scoreEl.className = 'text-blue-400 font-mono';
             scoreEl.textContent = player.score || 0;
@@ -856,6 +1181,14 @@ export function renderPlayerProgress(players, currentPlayerId, gameData = null) 
             }
             
             if (player.id !== currentPlayerId && player.id !== gameData.creatorId) {
+                const canMuteThisPlayer = (currentPlayerId === gameData.creatorId) || !isThisManager;
+                if (canMuteThisPlayer) {
+                    const isMutedNow = Boolean(gameData?.mutedPlayers && gameData.mutedPlayers[player.id]);
+                    addMenuItem(isMutedNow ? 'Unmute in Chat' : 'Mute in Chat', () => {
+                        import('./chat.js').then(module => module.setPlayerChatMuted(player.id, !isMutedNow, player.playerName));
+                    }, !isMutedNow);
+                }
+
                 addMenuItem('Kick', () => {
                     import('./game.js').then(module => module.kickPlayer(player.id));
                 }, true);
@@ -891,23 +1224,48 @@ export function renderPlayerProgress(players, currentPlayerId, gameData = null) 
         const gridsContainer = document.createElement('div');
         gridsContainer.className = 'flex flex-row items-start gap-2';
 
-        if (gameData && gameData.rarePhrases && gameData.rarePhrases.length > 0) {
+        if (settings.sharedRaresEnabled && gameData && Array.isArray(gameData.sharedRares) && gameData.sharedRares.length > 0) {
+            const sharedCol = document.createElement('div');
+            sharedCol.className = 'flex flex-col gap-[2px] w-4 shrink-0';
+
+            gameData.sharedRares.forEach((phrase, idx) => {
+                const sharedCell = document.createElement('div');
+                sharedCell.className = 'w-full aspect-square rounded-[2px]';
+                sharedCell.title = `Shared Rare: ${phrase.text}`;
+
+                const isClaimedByPlayer = Boolean(phrase.claimedBy && typeof phrase.claimedBy === 'object' && phrase.claimedBy[player.id]);
+                const hasPendingClaim = settings.juryEnabled && state.activeClaims && state.activeClaims.some(c =>
+                    c.playerId === player.id && c.squareIndex === idx && c.isRare && c.rareTier === 'shared'
+                );
+
+                let bgColor = 'bg-teal-700/80';
+                if (hasPendingClaim) bgColor = 'bg-orange-500';
+                else if (isClaimedByPlayer) bgColor = 'bg-emerald-400';
+
+                sharedCell.classList.add(bgColor);
+                sharedCol.appendChild(sharedCell);
+            });
+            gridsContainer.appendChild(sharedCol);
+        }
+
+        if (settings.ultraRaresEnabled && gameData && gameData.rarePhrases && gameData.rarePhrases.length > 0) {
             const rareCol = document.createElement('div');
             rareCol.className = 'flex flex-col gap-[2px] w-4 shrink-0';
             
             gameData.rarePhrases.forEach((phrase, idx) => {
                 const rareCell = document.createElement('div');
                 rareCell.className = 'w-full aspect-square rounded-[2px]';
+                rareCell.title = `Ultra Rare: ${phrase.text}`;
                 
                 let bgColor = 'bg-purple-600';
-                const isClaimedByPlayer = phrase.state === 'claimed' && phrase.claimedBy === player.id;
+                const isClaimedByPlayer = (phrase.state === 'claimed' || !settings.juryEnabled) && phrase.claimedBy === player.id;
                 
-                const hasPendingInitial = state.activeClaims && state.activeClaims.some(c => 
-                    c.playerId === player.id && c.squareIndex === idx && c.isRare && phrase.state !== 'claimed'
+                const hasPendingInitial = settings.juryEnabled && state.activeClaims && state.activeClaims.some(c => 
+                    c.playerId === player.id && c.squareIndex === idx && c.isRare && (c.rareTier || 'ultra') === 'ultra' && phrase.state !== 'claimed'
                 );
                 
-                const hasPendingSteal = state.activeClaims && state.activeClaims.some(c => 
-                    c.squareIndex === idx && c.isRare && phrase.state === 'claimed' && 
+                const hasPendingSteal = settings.juryEnabled && state.activeClaims && state.activeClaims.some(c => 
+                    c.squareIndex === idx && c.isRare && (c.rareTier || 'ultra') === 'ultra' && phrase.state === 'claimed' && 
                     (c.playerId === player.id || phrase.claimedBy === player.id)
                 );
                 
@@ -927,15 +1285,16 @@ export function renderPlayerProgress(players, currentPlayerId, gameData = null) 
 
         const miniGrid = document.createElement('div');
         miniGrid.className = 'mini-card-grid flex-grow';
+        miniGrid.style.setProperty('--grid-size', String(gridSize));
         const markedCells = player.markedCells;
         const customBoard = player.customBoard;
-        for (let r = 0; r < 5; r++) {
-            for (let c = 0; c < 5; c++) {
+        for (let r = 0; r < gridSize; r++) {
+            for (let c = 0; c < gridSize; c++) {
                 const miniCell = document.createElement('div');
-                const idx = r * 5 + c;
+                const idx = r * gridSize + c;
                 let bgColor = 'bg-gray-600';
                 
-                if (gameData && gameData.votingEnabled && customBoard && customBoard[idx]) {
+                if (settings.juryEnabled && customBoard && customBoard[idx]) {
                     const cState = customBoard[idx].state || 'draft';
                     if (cState === 'claimed') bgColor = 'bg-green-500';
                     else if (cState === 'pending_claim') bgColor = 'bg-yellow-500';
@@ -964,22 +1323,26 @@ export function renderRarePhrases(phrases, currentPlayerId, onClaim, onUnclaim, 
     phrases.forEach((phrase, index) => {
         const cell = document.createElement('div');
         cell.className = 'rare-phrase-cell';
+        cell.dir = 'auto';
         
         const phraseState = phrase.state || 'draft';
         const strikes = (phrase.playerStates && phrase.playerStates[currentPlayerId]) || 0;
         const isLockedOut = votingEnabled && strikes >= 3;
 
+        const safePhraseText = escapeHtml(phrase.text);
+        const safeClaimedByName = escapeHtml(phrase.claimedByName || '');
+
         if (votingEnabled) {
             if (isLockedOut) {
                 cell.classList.add('bg-red-900', 'cursor-not-allowed', 'opacity-75');
                 cell.innerHTML = `
-                    <p class="text-gray-300 line-through">${phrase.text}</p>
+                    <p class="text-gray-300 line-through">${safePhraseText}</p>
                     <p class="text-xs text-red-400 mt-1">Locked (3 Failed Attempts)</p>
                 `;
             } else if (phraseState === 'pending_claim') {
                 cell.classList.add('bg-yellow-600', 'hover:bg-yellow-700', 'cursor-pointer');
                 cell.innerHTML = `
-                    <p class="text-white">${phrase.text}</p>
+                    <p class="text-white">${safePhraseText}</p>
                     <p class="text-xs text-yellow-200 mt-1 animate-pulse">Pending Review...</p>
                 `;
                 cell.addEventListener('click', () => {
@@ -989,17 +1352,17 @@ export function renderRarePhrases(phrases, currentPlayerId, onClaim, onUnclaim, 
                 const myPendingSteal = state.activeClaims && state.activeClaims.some(c => 
                     c.playerId === currentPlayerId && 
                     c.squareIndex === index && 
-                    c.isRare
+                    c.isRare && (c.rareTier || 'ultra') === 'ultra'
                 );
                 
                 const isContested = state.activeClaims && state.activeClaims.some(c =>
-                    c.squareIndex === index && c.isRare && phrase.claimedBy === currentPlayerId
+                    c.squareIndex === index && c.isRare && (c.rareTier || 'ultra') === 'ultra' && phrase.claimedBy === currentPlayerId
                 );
 
                 if (isContested) {
                     cell.classList.add('bg-blue-800', 'hover:bg-blue-700', 'cursor-pointer');
                     cell.innerHTML = `
-                        <p class="text-white">${phrase.text}</p>
+                        <p class="text-white">${safePhraseText}</p>
                         <p class="text-xs text-blue-200 mt-1 animate-pulse">Defending against steal!</p>
                     `;
                     cell.addEventListener('click', () => {
@@ -1008,7 +1371,7 @@ export function renderRarePhrases(phrases, currentPlayerId, onClaim, onUnclaim, 
                 } else if (phrase.claimedBy === currentPlayerId) {
                     cell.classList.add('bg-green-600', 'hover:bg-green-700', 'cursor-pointer');
                     cell.innerHTML = `
-                        <p class="text-white">${phrase.text}</p>
+                        <p class="text-white">${safePhraseText}</p>
                         <p class="text-xs text-green-200 mt-1">(Claimed by you)</p>
                     `;
                     cell.addEventListener('click', () => {
@@ -1017,18 +1380,25 @@ export function renderRarePhrases(phrases, currentPlayerId, onClaim, onUnclaim, 
                 } else if (myPendingSteal) {
                     cell.classList.add('bg-yellow-600', 'hover:bg-yellow-700', 'cursor-pointer');
                     cell.innerHTML = `
-                        <p class="text-white">${phrase.text}</p>
+                        <p class="text-white">${safePhraseText}</p>
                         <p class="text-xs text-yellow-200 mt-1 animate-pulse">Steal Pending Review...</p>
                     `;
                     cell.addEventListener('click', () => {
                         import('./jury.js').then(j => j.showClaimStats(index, phrase, true, true));
                     });
+                } else if ((state.currentPlayers || []).length < 3) {
+                    // Fewer than 3 players -> no neutral juror exists to adjudicate a steal
+                    cell.classList.add('bg-gray-700', 'border', 'border-gray-600', 'cursor-not-allowed', 'opacity-80');
+                    cell.innerHTML = `
+                        <p class="text-gray-300">${safePhraseText}</p>
+                        <p class="text-xs text-gray-400 mt-1">Claimed by ${safeClaimedByName} (3+ players needed to steal)</p>
+                    `;
                 } else {
-                    // Someone else claimed it, but we can steal it!
+                    // Someone else claimed it, and >=3 players exist so a neutral juror can vote on a steal!
                     cell.classList.add('bg-blue-800', 'hover:bg-blue-700', 'cursor-pointer');
                     cell.innerHTML = `
-                        <p class="text-white">${phrase.text}</p>
-                        <p class="text-xs text-blue-300 mt-1">Claimed by ${phrase.claimedByName} - Click to Steal!</p>
+                        <p class="text-white">${safePhraseText}</p>
+                        <p class="text-xs text-blue-300 mt-1">Claimed by ${safeClaimedByName} - Click to Steal!</p>
                         ${strikes > 0 ? `<p class="text-xs text-red-400">Strikes: ${strikes}/3</p>` : ''}
                     `;
                     cell.addEventListener('click', () => onClaim(index));
@@ -1037,13 +1407,14 @@ export function renderRarePhrases(phrases, currentPlayerId, onClaim, onUnclaim, 
                 // Draft state
                 cell.classList.add('bg-purple-600', 'hover:bg-purple-700', 'cursor-pointer');
                 cell.innerHTML = `
-                    <p class="text-white">${phrase.text}</p>
+                    <p class="text-white">${safePhraseText}</p>
                     ${strikes > 0 ? `<p class="text-xs text-red-400 mt-1">Strikes: ${strikes}/3</p>` : ''}
                 `;
                 cell.addEventListener('click', () => onClaim(index));
             }
         } else {
-            // Classic Non-Voting Mode
+            // Non-Voting (Honor System) Mode: instant claim, unclaim, and instant steal
+            cell.dir = 'auto';
             if (phrase.claimedBy) {
                 if (phrase.claimedBy === currentPlayerId) {
                     cell.classList.add('bg-green-600', 'hover:bg-green-700', 'cursor-pointer');
@@ -1051,7 +1422,7 @@ export function renderRarePhrases(phrases, currentPlayerId, onClaim, onUnclaim, 
                     textEl.textContent = phrase.text;
                     const claimerEl = document.createElement('p');
                     claimerEl.className = 'text-xs text-green-200 mt-1';
-                    claimerEl.textContent = `(Claimed by you)`;
+                    claimerEl.textContent = `(Claimed by you — click to unclaim)`;
                     cell.appendChild(textEl);
                     cell.appendChild(claimerEl);
                     cell.addEventListener('click', () => {
@@ -1059,15 +1430,19 @@ export function renderRarePhrases(phrases, currentPlayerId, onClaim, onUnclaim, 
                         onUnclaim(index);
                     }, { once: true });
                 } else {
-                    cell.classList.add('bg-gray-700', 'cursor-not-allowed');
+                    cell.classList.add('bg-blue-800', 'hover:bg-blue-700', 'cursor-pointer');
                     const textEl = document.createElement('p');
-                    textEl.className = 'text-gray-400 line-through';
+                    textEl.className = 'text-white';
                     textEl.textContent = phrase.text;
                     const claimerEl = document.createElement('p');
-                    claimerEl.className = 'text-xs text-blue-400 mt-1';
-                    claimerEl.textContent = `Claimed by ${phrase.claimedByName}`;
+                    claimerEl.className = 'text-xs text-blue-200 mt-1';
+                    claimerEl.textContent = `Claimed by ${phrase.claimedByName} — Click to Steal!`;
                     cell.appendChild(textEl);
                     cell.appendChild(claimerEl);
+                    cell.addEventListener('click', () => {
+                        cell.innerHTML = `<div class="animate-spin rounded-full h-6 w-6 border-t-2 border-b-2 border-white mx-auto"></div>`;
+                        onClaim(index);
+                    }, { once: true });
                 }
             } else {
                 cell.classList.add('bg-purple-600', 'hover:bg-purple-700', 'cursor-pointer');
@@ -1081,6 +1456,101 @@ export function renderRarePhrases(phrases, currentPlayerId, onClaim, onUnclaim, 
         fragment.appendChild(cell);
     });
     ui.rarePhrasesContainer.appendChild(fragment);
+}
+
+export function renderSharedRares(phrases, currentPlayerId, onClaim, onUnclaim, votingEnabled = false) {
+    if (!ui.sharedRaresContainer) return;
+    ui.sharedRaresContainer.innerHTML = '';
+    if (!Array.isArray(phrases) || phrases.length === 0) return;
+
+    const fragment = document.createDocumentFragment();
+    phrases.forEach((phrase, index) => {
+        const cell = document.createElement('div');
+        cell.className = 'rare-phrase-cell border transition';
+        cell.dir = 'auto';
+
+        const claimedMap = (phrase.claimedBy && typeof phrase.claimedBy === 'object') ? phrase.claimedBy : {};
+        const claimerNames = Object.values(claimedMap).filter(Boolean);
+        const claimedByMe = Boolean(claimedMap[currentPlayerId]);
+        const strikes = (phrase.playerStates && phrase.playerStates[currentPlayerId]) || 0;
+        const isLockedOut = votingEnabled && strikes >= 3 && !claimedByMe;
+
+        const myPendingClaim = votingEnabled && state.activeClaims && state.activeClaims.some(c =>
+            c.playerId === currentPlayerId && c.squareIndex === index && c.isRare && c.rareTier === 'shared'
+        );
+
+        const textEl = document.createElement('p');
+        textEl.className = isLockedOut ? 'text-gray-300 line-through text-sm' : 'text-white text-sm font-semibold';
+        textEl.textContent = phrase.text;
+        cell.appendChild(textEl);
+
+        const statusEl = document.createElement('p');
+        statusEl.className = 'text-xs mt-1';
+
+        if (votingEnabled) {
+            if (isLockedOut) {
+                cell.classList.add('bg-red-900', 'border-red-700', 'cursor-not-allowed', 'opacity-75');
+                statusEl.className = 'text-xs text-red-300 mt-1';
+                statusEl.textContent = 'Locked (3 Failed Attempts)';
+            } else if (claimedByMe) {
+                cell.classList.add('bg-emerald-700', 'border-teal-300', 'hover:bg-emerald-600', 'cursor-pointer');
+                statusEl.className = 'text-xs text-emerald-100 mt-1';
+                statusEl.textContent = '✓ Claimed by you';
+                cell.addEventListener('click', () => {
+                    import('./jury.js').then(j => j.showClaimStats(index, { ...phrase, state: 'claimed' }, true, false, 'shared'));
+                });
+            } else if (myPendingClaim) {
+                cell.classList.add('bg-yellow-600', 'border-yellow-400', 'hover:bg-yellow-700', 'cursor-pointer');
+                statusEl.className = 'text-xs text-yellow-100 mt-1 animate-pulse';
+                statusEl.textContent = 'Pending Review...';
+                cell.addEventListener('click', () => {
+                    import('./jury.js').then(j => j.showClaimStats(index, phrase, true, true, 'shared'));
+                });
+            } else {
+                cell.classList.add('bg-teal-700', 'border-teal-500/60', 'hover:bg-teal-600', 'cursor-pointer');
+                statusEl.className = 'text-xs text-teal-200 mt-1';
+                statusEl.textContent = strikes > 0 ? `Click to claim · Strikes: ${strikes}/3` : 'Click to claim (Shared)';
+                cell.addEventListener('click', () => onClaim && onClaim(index));
+            }
+        } else {
+            // Honor System (Jury Off): instant claim/unclaim, multiple players can each claim independently
+            if (claimedByMe) {
+                cell.classList.add('bg-emerald-700', 'border-teal-300', 'hover:bg-emerald-600', 'cursor-pointer');
+                statusEl.className = 'text-xs text-emerald-100 mt-1';
+                statusEl.textContent = '✓ Claimed by you — click to unclaim';
+                cell.addEventListener('click', () => {
+                    cell.innerHTML = `<div class="animate-spin rounded-full h-5 w-5 border-t-2 border-b-2 border-white mx-auto"></div>`;
+                    onUnclaim && onUnclaim(index);
+                }, { once: true });
+            } else {
+                cell.classList.add('bg-teal-700', 'border-teal-500/60', 'hover:bg-teal-600', 'cursor-pointer');
+                statusEl.className = 'text-xs text-teal-200 mt-1';
+                statusEl.textContent = 'Click to claim (Shared)';
+                cell.addEventListener('click', () => {
+                    cell.innerHTML = `<div class="animate-spin rounded-full h-5 w-5 border-t-2 border-b-2 border-white mx-auto"></div>`;
+                    onClaim && onClaim(index);
+                }, { once: true });
+            }
+        }
+
+        cell.appendChild(statusEl);
+
+        // Show which players have claimed this Shared Rare
+        if (claimerNames.length > 0) {
+            const chipsWrap = document.createElement('div');
+            chipsWrap.className = 'flex flex-wrap items-center justify-center gap-1 mt-2 pt-1.5 border-t border-white/15';
+            claimerNames.forEach(name => {
+                const chip = document.createElement('span');
+                chip.className = 'text-[10px] bg-black/30 text-teal-100 px-1.5 py-0.5 rounded-full truncate max-w-[110px]';
+                chip.textContent = `✓ ${name}`;
+                chipsWrap.appendChild(chip);
+            });
+            cell.appendChild(chipsWrap);
+        }
+
+        fragment.appendChild(cell);
+    });
+    ui.sharedRaresContainer.appendChild(fragment);
 }
 
 
@@ -1121,7 +1591,8 @@ export async function renderActiveGamesList(gameIds) {
             abandonBtn.onclick = async () => {
                 const isConfirmed = await showConfirm(
                     'Abandon Game', 
-                    'Are you sure you want to abandon this game? Any progress you made in this game will be permanently deleted.'
+                    'Are you sure you want to abandon this game? Any progress you made in this game will be permanently deleted.',
+                    'Yes, Abandon'
                 );
                 if (isConfirmed) {
                     abandonBtn.disabled = true;
@@ -1188,15 +1659,16 @@ export function updateFriendRequestCount(count) {
     if(!ui.friendRequestsCount) return;
     ui.friendRequestsCount.textContent = count;
     ui.friendRequestsCount.classList.toggle('hidden', count === 0);
+    updateMobileHeaderNotifDot();
 }
 
 export function renderFriendRequestsModal(requests) {
     let requestsHtml = requests.map(req => `
         <div class="flex items-center justify-between bg-gray-700 p-2 rounded mb-2">
-            <span>${req.displayName}</span>
+            <span>${escapeHtml(req.displayName)}</span>
             <div>
-                <button data-action="accept-friend" data-id="${req.id}" class="bg-green-600 text-white text-xs font-bold py-1 px-2 rounded hover:bg-green-700">Accept</button>
-                <button data-action="decline-friend" data-id="${req.id}" class="bg-red-600 text-white text-xs font-bold py-1 px-2 rounded hover:bg-red-700 ml-2">Decline</button>
+                <button data-action="accept-friend" data-id="${escapeHtml(req.id)}" class="bg-green-600 text-white text-xs font-bold py-1 px-2 rounded hover:bg-green-700">Accept</button>
+                <button data-action="decline-friend" data-id="${escapeHtml(req.id)}" class="bg-red-600 text-white text-xs font-bold py-1 px-2 rounded hover:bg-red-700 ml-2">Decline</button>
             </div>
         </div>
     `).join('');
@@ -1240,15 +1712,16 @@ export function renderFriendsList(friends) {
 
 export function renderInGameInviteModal(friends, gameId, inGamePlayerIds = []) {
     let friendsHtml = '<p class="text-gray-500 text-center py-4">You don\'t have any friends added yet. Search for players on the Home page to add friends!</p>';
+    const safeGameId = escapeHtml(gameId);
     if (friends && friends.length > 0) {
         friendsHtml = friends.map(friend => {
             const alreadyIn = inGamePlayerIds.includes(friend.id);
             const actionHtml = alreadyIn
                 ? `<span class="text-xs text-green-400 font-semibold">In Game</span>`
-                : `<button data-action="send-in-game-invite" data-game-id="${gameId}" data-friend-id="${friend.id}" class="bg-green-600 text-white text-xs font-bold py-1 px-3 rounded hover:bg-green-700 transition">Send Invite</button>`;
+                : `<button data-action="send-in-game-invite" data-game-id="${safeGameId}" data-friend-id="${escapeHtml(friend.id)}" class="bg-green-600 text-white text-xs font-bold py-1 px-3 rounded hover:bg-green-700 transition">Send Invite</button>`;
             return `
                 <div class="flex items-center justify-between bg-gray-700 p-2.5 rounded mb-2">
-                    <span class="truncate font-medium">${friend.displayName}</span>
+                    <span class="truncate font-medium">${escapeHtml(friend.displayName)}</span>
                     ${actionHtml}
                 </div>
             `;
@@ -1258,7 +1731,7 @@ export function renderInGameInviteModal(friends, gameId, inGamePlayerIds = []) {
     createModal('in-game-invite-modal', `
         <div class="modal-content bg-gray-800 w-full max-w-md text-left relative">
             <h2 class="text-2xl font-bold text-gray-100 mb-2">Invite Friends</h2>
-            <p class="text-gray-400 text-sm mb-4">Send a direct invite to join Game <span class="font-mono text-gray-200">${gameId}</span>:</p>
+            <p class="text-gray-400 text-sm mb-4">Send a direct invite to join Game <span class="font-mono text-gray-200">${safeGameId}</span>:</p>
             <div class="max-h-72 overflow-y-auto space-y-1">${friendsHtml}</div>
             <button data-action="close" class="absolute top-2 right-2 text-gray-400 hover:text-white text-2xl font-bold">&times;</button>
         </div>`);
@@ -1266,6 +1739,8 @@ export function renderInGameInviteModal(friends, gameId, inGamePlayerIds = []) {
 
 export async function renderInviteModal(friendId, friendName, gameIds) {
     let gamesHtml = '<p class="text-gray-500 text-center">You have no active games to invite them to.</p>';
+    const safeFriendId = escapeHtml(friendId);
+    const safeFriendName = escapeHtml(friendName);
     
     if (gameIds && gameIds.length > 0) {
         const gamePromises = gameIds.map(id => getDoc(doc(db, "activeGames", id)));
@@ -1275,11 +1750,11 @@ export async function renderInviteModal(friendId, friendName, gameIds) {
 
         if (trulyActiveGames.length > 0) {
             gamesHtml = trulyActiveGames.map(gameDoc => {
-                const gameId = gameDoc.id;
+                const safeGid = escapeHtml(gameDoc.id);
                 return `
                 <div class="flex items-center justify-between bg-gray-700 p-2 rounded mb-2">
-                    <span class="truncate">Game: ${gameId}</span>
-                    <button data-action="send-game-invite" data-game-id="${gameId}" data-friend-id="${friendId}" class="bg-green-600 text-white text-xs font-bold py-1 px-2 rounded hover:bg-green-700">Send Invite</button>
+                    <span class="truncate">Game: ${safeGid}</span>
+                    <button data-action="send-game-invite" data-game-id="${safeGid}" data-friend-id="${safeFriendId}" class="bg-green-600 text-white text-xs font-bold py-1 px-2 rounded hover:bg-green-700">Send Invite</button>
                 </div>
             `}).join('');
         }
@@ -1287,7 +1762,7 @@ export async function renderInviteModal(friendId, friendName, gameIds) {
 
     createModal('invite-modal', `
         <div class="modal-content bg-gray-800 w-full max-w-md text-left relative">
-            <h2 class="text-2xl font-bold text-gray-100 mb-4">Invite ${friendName}</h2>
+            <h2 class="text-2xl font-bold text-gray-100 mb-4">Invite ${safeFriendName}</h2>
             <p class="text-gray-400 mb-4">Choose an active game to invite them to:</p>
             <div class="space-y-2">${gamesHtml}</div>
             <button data-action="close" class="absolute top-2 right-2 text-gray-400 hover:text-white text-2xl font-bold">&times;</button>
@@ -1298,18 +1773,23 @@ export function updateGameInviteCount(count) {
     if (!ui.gameInvitesCount) return;
     ui.gameInvitesCount.textContent = count;
     ui.gameInvitesCount.classList.toggle('hidden', count === 0);
+    if (ui.mobileJoinInvitesBadge) {
+        ui.mobileJoinInvitesBadge.textContent = count > 99 ? '99+' : String(count);
+        ui.mobileJoinInvitesBadge.classList.toggle('hidden', count === 0);
+    }
+    updateMobileHeaderNotifDot();
 }
 
 export function renderGameInvitesModal(invites) {
     let invitesHtml = invites.map(inv => `
         <div class="flex items-center justify-between bg-gray-700 p-2 rounded mb-2">
             <div>
-                <p>From: <span class="font-bold">${inv.from}</span></p>
-                <p class="text-xs text-gray-400 truncate">Game ID: ${inv.gameId}</p>
+                <p>From: <span class="font-bold">${escapeHtml(inv.from)}</span></p>
+                <p class="text-xs text-gray-400 truncate">Game ID: ${escapeHtml(inv.gameId)}</p>
             </div>
             <div>
-                <button data-action="accept-game-invite" data-game-id="${inv.gameId}" class="bg-green-600 text-white text-xs font-bold py-1 px-2 rounded hover:bg-green-700">Accept</button>
-                <button data-action="decline-game-invite" data-game-id="${inv.gameId}" class="bg-red-600 text-white text-xs font-bold py-1 px-2 rounded hover:bg-red-700 ml-2">Decline</button>
+                <button data-action="accept-game-invite" data-game-id="${escapeHtml(inv.gameId)}" class="bg-green-600 text-white text-xs font-bold py-1 px-2 rounded hover:bg-green-700">Accept</button>
+                <button data-action="decline-game-invite" data-game-id="${escapeHtml(inv.gameId)}" class="bg-red-600 text-white text-xs font-bold py-1 px-2 rounded hover:bg-red-700 ml-2">Decline</button>
             </div>
         </div>
     `).join('');
@@ -1337,12 +1817,12 @@ export function renderGameInvitesList(invites) {
     let invitesHtml = invites.map(inv => `
         <div class="flex items-center justify-between bg-gray-700 p-2 rounded mb-2">
             <div>
-                <p>From: <span class="font-bold">${inv.from}</span></p>
-                <p class="text-xs text-gray-400 truncate">Game ID: ${inv.gameId}</p>
+                <p>From: <span class="font-bold">${escapeHtml(inv.from)}</span></p>
+                <p class="text-xs text-gray-400 truncate">Game ID: ${escapeHtml(inv.gameId)}</p>
             </div>
             <div>
-                <button data-action="accept-game-invite" data-game-id="${inv.gameId}" class="bg-green-600 text-white text-xs font-bold py-1 px-2 rounded hover:bg-green-700">Accept</button>
-                <button data-action="decline-game-invite" data-game-id="${inv.gameId}" class="bg-red-600 text-white text-xs font-bold py-1 px-2 rounded hover:bg-red-700 ml-2">Decline</button>
+                <button data-action="accept-game-invite" data-game-id="${escapeHtml(inv.gameId)}" class="bg-green-600 text-white text-xs font-bold py-1 px-2 rounded hover:bg-green-700">Accept</button>
+                <button data-action="decline-game-invite" data-game-id="${escapeHtml(inv.gameId)}" class="bg-red-600 text-white text-xs font-bold py-1 px-2 rounded hover:bg-red-700 ml-2">Decline</button>
             </div>
         </div>
     `).join('');
@@ -1358,7 +1838,9 @@ export function renderCallerUI(gameData, currentPlayerId) {
     ui.rarePhrasesSection.classList.remove('flex');
     ui.callerUiSection.classList.remove('hidden');
     ui.callerUiSection.classList.add('flex');
-    if (ui.scoreDisplayWrapper) ui.scoreDisplayWrapper.classList.add('hidden');
+    if (ui.scoreDisplayWrapper) {
+        ui.scoreDisplayWrapper.classList.toggle('hidden', !isScoreEnabled(getGameSettings(gameData)));
+    }
 
     const drawnItems = gameData.drawnItems || [];
     const currentDraw = drawnItems.length > 0 ? drawnItems[drawnItems.length - 1] : "--";
@@ -1392,12 +1874,12 @@ export function renderCallerUI(gameData, currentPlayerId) {
 
 export function openBanModal(targetPlayerId, targetPlayerName, existingBan = null) {
     const modalHtml = `
-        <div class="modal-content bg-gray-900 w-full max-w-md text-left relative border border-gray-700 shadow-2xl overflow-hidden p-6 rounded-lg mx-auto mt-20">
+        <div class="modal-content bg-gray-900 w-full max-w-md text-left relative border border-gray-700 shadow-2xl p-6 rounded-lg mx-auto">
             <button data-action="close" class="absolute top-4 right-4 text-gray-400 hover:text-white text-2xl font-bold z-10 transition">&times;</button>
             
             <div class="relative z-10">
                 <h2 class="text-2xl font-bold text-red-500 mb-2">Ban Player</h2>
-                <p class="text-gray-300 mb-6 text-sm">You are about to ban <span class="font-bold text-white">${targetPlayerName}</span>. Please provide the ban details below.</p>
+                <p class="text-gray-300 mb-6 text-sm">You are about to ban <span class="font-bold text-white">${escapeHtml(targetPlayerName)}</span>. Please provide the ban details below.</p>
                 
                 <div class="mb-4">
                     <label class="block text-gray-400 text-xs font-bold mb-2">REASON FOR BAN</label>
@@ -1504,7 +1986,7 @@ export function openManageBansModal() {
     const banKeys = Object.keys(bannedPlayers);
     
     const modalHtml = `
-        <div class="modal-content bg-gray-900 w-full max-w-lg text-left relative border border-gray-700 shadow-2xl overflow-hidden p-6 rounded-lg mx-auto mt-20">
+        <div class="modal-content bg-gray-900 w-full max-w-lg text-left relative border border-gray-700 shadow-2xl p-6 rounded-lg mx-auto">
             <button data-action="close" class="absolute top-4 right-4 text-gray-400 hover:text-white text-2xl font-bold z-10 transition">&times;</button>
             <h2 class="text-2xl font-bold text-red-500 mb-4">Manage Bans</h2>
             <div id="manage-bans-list" class="max-h-96 overflow-y-auto pr-2"></div>
